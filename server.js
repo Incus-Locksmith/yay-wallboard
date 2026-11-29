@@ -8213,7 +8213,7 @@ app.get("/payment-chasing", async (req, res) => {
   try {
     const selected = String(req.query.view || "active").trim();
     const today = dateInputValue(new Date());
-    const unpaidWhere = `(j.payment_chase_closed_at IS NULL AND (j.status IN ('awaiting_payment', 'awaiting_balance', 'sent_to_pm', 'disputed') OR (j.closed_at IS NOT NULL AND COALESCE(j.customer_paid, FALSE) = FALSE AND COALESCE(j.final_value, 0) > 0 AND COALESCE(j.status, '') <> 'fully_paid'))) `;
+    const unpaidWhere = `((j.is_imported IS NOT TRUE OR j.customer_paid IS NOT NULL) AND j.payment_chase_closed_at IS NULL AND (j.status IN ('awaiting_payment', 'awaiting_balance', 'sent_to_pm', 'disputed') OR (j.closed_at IS NOT NULL AND COALESCE(j.customer_paid, FALSE) = FALSE AND COALESCE(j.final_value, 0) > 0 AND COALESCE(j.status, '') <> 'fully_paid'))) `;
     const where = selected === "due"
       ? `WHERE ${unpaidWhere} AND pc.next_follow_up_date IS NOT NULL AND pc.next_follow_up_date <= CURRENT_DATE`
       : `WHERE ${unpaidWhere}`;
@@ -8806,8 +8806,9 @@ app.get("/reports/detail", async (req, res) => {
           ORDER BY chase_date DESC NULLS LAST, created_at DESC
           LIMIT 1
         ) pc ON TRUE
-        WHERE j.status IN ('awaiting_payment', 'awaiting_balance', 'sent_to_pm')
-           OR (COALESCE(j.final_value, 0) > 0 AND COALESCE(j.customer_paid, FALSE) = FALSE AND j.closed_at IS NOT NULL)
+        WHERE (j.is_imported IS NOT TRUE OR j.customer_paid IS NOT NULL)
+          AND (j.status IN ('awaiting_payment', 'awaiting_balance', 'sent_to_pm')
+            OR (COALESCE(j.final_value, 0) > 0 AND COALESCE(j.customer_paid, FALSE) = FALSE AND j.closed_at IS NOT NULL))
         ORDER BY COALESCE(pc.next_follow_up_date, j.closed_at, j.updated_at, j.created_at) ASC NULLS LAST
       `);
       rows = result.rows;
@@ -9198,8 +9199,9 @@ app.get("/reports", async (req, res) => {
       pool.query(`
         SELECT COUNT(*)::int AS count, COALESCE(SUM(COALESCE(final_value, 0)), 0)::numeric AS value
         FROM jobs
-        WHERE status IN ('awaiting_payment', 'awaiting_balance', 'sent_to_pm')
-           OR (COALESCE(final_value, 0) > 0 AND COALESCE(customer_paid, FALSE) = FALSE AND closed_at IS NOT NULL)
+        WHERE (is_imported IS NOT TRUE OR customer_paid IS NOT NULL)
+          AND (status IN ('awaiting_payment', 'awaiting_balance', 'sent_to_pm')
+            OR (COALESCE(final_value, 0) > 0 AND COALESCE(customer_paid, FALSE) = FALSE AND closed_at IS NOT NULL))
       `),
       pool.query(`
         SELECT COUNT(DISTINCT COALESCE(j.id, d.job_id))::int AS count,
@@ -11079,8 +11081,9 @@ app.get("/jobs", async (req, res) => {
       pool.query(`
         SELECT COUNT(*)::int AS count
         FROM jobs
-        WHERE status IN ('awaiting_payment', 'awaiting_balance', 'sent_to_pm', 'disputed')
-           OR (closed_at IS NOT NULL AND COALESCE(customer_paid, FALSE) = FALSE AND COALESCE(final_value, 0) > 0 AND COALESCE(status, '') <> 'fully_paid')
+        WHERE (is_imported IS NOT TRUE OR customer_paid IS NOT NULL)
+          AND (status IN ('awaiting_payment', 'awaiting_balance', 'sent_to_pm', 'disputed')
+            OR (closed_at IS NOT NULL AND COALESCE(customer_paid, FALSE) = FALSE AND COALESCE(final_value, 0) > 0 AND COALESCE(status, '') <> 'fully_paid'))
       `),
       pool.query(`SELECT COUNT(*)::int AS count FROM jobs WHERE status = 'account_pending_review'`),
       pool.query(`
