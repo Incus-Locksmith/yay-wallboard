@@ -4751,12 +4751,47 @@ function wallboardSnapshotFromCalls(calls, wallboardAgents, yayPresence = {}) {
     return !answeredBy && Boolean(call.end_time);
   }).concat(staleUnansweredCalls);
 
+  // A missing final webhook must not leave an agent permanently on a call.
+  // Later completed calls for the same extension are strong evidence that an
+  // older open record is stale. Keep the original call record intact.
+  const callExtension = new Map(calls.map(call => [call, wallboardCallAgentExtension(call, wallboardAgents)]));
+  const callStartMs = call => new Date(call.start_time || call.received_at || call.updated_at || 0).getTime();
+  const latestCompletedStartByExt = new Map();
+  for (const call of calls) {
+    const ext = callExtension.get(call);
+    const started = callStartMs(call);
+    const ended = new Date(call.end_time || 0).getTime();
+    if (!ext || !call.end_time || !Number.isFinite(started) || !Number.isFinite(ended) || ended < started) continue;
+    latestCompletedStartByExt.set(ext, Math.max(latestCompletedStartByExt.get(ext) || 0, started));
+  }
+
+  // Long calls without a newer completed call are uncertain, not necessarily
+  // finished. Stop asserting they are live after the configurable threshold.
+  const activeMaxRaw = Number(process.env.WALLBOARD_ACTIVE_MAX_SECONDS || 3600);
+  const activeMaxSeconds = Number.isFinite(activeMaxRaw) && activeMaxRaw >= 600 ? activeMaxRaw : 3600;
+  const supersededCalls = new Set();
+  const unverifiedCalls = new Set();
   const inProgressCalls = calls.filter(call => {
     if (call.end_time) return false;
+    const ext = callExtension.get(call);
     const answeredBy = String(call.answered_by || "").trim();
-    if (!answeredBy) return callAgeSeconds(call) <= waitingMaxSeconds;
+    if (!answeredBy && !ext) return callAgeSeconds(call) <= waitingMaxSeconds;
+    if (ext && latestCompletedStartByExt.get(ext) > callStartMs(call)) {
+      supersededCalls.add(call);
+      return false;
+    }
+    // Preserve the existing shorter guard for unanswered/outbound records.
+    if (!answeredBy && callAgeSeconds(call) > waitingMaxSeconds) {
+      unverifiedCalls.add(call);
+      return false;
+    }
+    if (callAgeSeconds(call) > activeMaxSeconds) {
+      unverifiedCalls.add(call);
+      return false;
+    }
     return true;
   });
+  const liveCallSet = new Set(inProgressCalls);
 
   const totalTalkSeconds = answeredCalls.reduce((sum, call) => sum + Number(call.duration_seconds || 0), 0);
   const avgTalkSeconds = answeredCalls.length ? Math.round(totalTalkSeconds / answeredCalls.length) : 0;
@@ -4805,10 +4840,17 @@ function wallboardSnapshotFromCalls(calls, wallboardAgents, yayPresence = {}) {
     }
   });
 
+  // If an old call has no confirmed end and no newer completed call, show
+  // uncertainty rather than claiming the agent is definitely available.
+  for (const call of unverifiedCalls) {
+    const agent = agentStats[callExtension.get(call)];
+    if (agent && agent.status !== "Offline") agent.status = "Unknown";
+  }
+
   // LIVE CALL EVIDENCE OVERRIDES Yay presence.
   // This applies to inbound and outbound calls. If an active call can be tied to an
   // extension, show that agent as On Call even when queue availability says Offline.
-  inProgressCalls.forEach(call => {
+  [...inProgressCalls].sort((a, b) => callStartMs(a) - callStartMs(b)).forEach(call => {
     const ext = wallboardCallAgentExtension(call, wallboardAgents);
     if (!ext || !agentStats[ext]) return;
 
@@ -4849,8 +4891,12 @@ function wallboardSnapshotFromCalls(calls, wallboardAgents, yayPresence = {}) {
     const ext = wallboardCallAgentExtension(call, wallboardAgents);
     let status = "Missed";
     if (!call.end_time && !ext && callAgeSeconds(call) <= waitingMaxSeconds) status = "Waiting";
-    else if (ext) status = call.end_time ? "Answered" : "On Call";
-    const answerSeconds = status === "Answered" || status === "On Call"
+    else if (ext || String(call.answered_by || "").trim()) {
+      if (call.end_time) status = "Answered";
+      else if (liveCallSet.has(call)) status = "On Call";
+      else if (supersededCalls.has(call) || unverifiedCalls.has(call)) status = "End unconfirmed";
+    }
+    const answerSeconds = status === "Answered" || status === "On Call" || status === "End unconfirmed"
       ? wallboardAnswerSeconds(call)
       : null;
     return {
@@ -5139,7 +5185,7 @@ app.get("/call-wallboard", async (req, res) => {
           <td>${escapeHtml(call.caller)}</td>
           <td><span class="call-status ${call.status.toLowerCase().replace(/\s+/g, "-")}">${escapeHtml(call.status)}</span></td>
           <td>${escapeHtml(wbAnswerSpeed(call.answerSeconds, call.approxRings))}</td>
-          <td>${call.status === "Waiting" ? "—" : wbSeconds(call.duration)}</td>
+          <td>${call.status === "Waiting" || call.status === "End unconfirmed" ? "—" : wbSeconds(call.duration)}</td>
           <td>${escapeHtml(call.agent || "—")}</td>
           <td>${call.uuid && call.status !== "Waiting" ? `
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -5250,7 +5296,7 @@ app.get("/call-wallboard", async (req, res) => {
           table{width:100%;border-collapse:collapse;font-size:11px}
           th{color:#9eb4ca;text-align:left;font-weight:700;padding:8px 9px;background:rgba(255,255,255,.025);position:sticky;top:0}
           td{padding:8px 9px;border-top:1px solid rgba(148,163,184,.1);white-space:nowrap}
-          .call-status{font-weight:900}.answered{color:var(--green)}.missed{color:var(--red)}.waiting,.on-call{color:var(--amber)}
+          .call-status{font-weight:900}.answered{color:var(--green)}.missed{color:var(--red)}.waiting,.on-call,.end-unconfirmed{color:var(--amber)}
           .empty-cell{text-align:center;color:#8fa8c0;padding:30px}
           .bottom-grid{display:grid;grid-template-columns:minmax(300px,.95fr) minmax(480px,1.35fr);gap:10px}
           .leader-list{padding:10px 13px}.leader-row{display:grid;grid-template-columns:24px minmax(110px,.9fr) minmax(110px,1.6fr) 35px;gap:8px;align-items:center;margin:8px 0;font-size:11px}
@@ -5383,7 +5429,7 @@ app.get("/call-wallboard", async (req, res) => {
                 '<td>'+timeOnly(c.time)+'</td><td>'+html(c.caller)+'</td>'+
                 '<td><span class="call-status '+html(c.status.toLowerCase().replace(/\\s+/g,"-"))+'">'+html(c.status)+'</span></td>'+
                 '<td>'+answerSpeed(c.answerSeconds,c.approxRings)+'</td>'+
-                '<td>'+(c.status==="Waiting" ? "—" : duration(c.duration))+'</td><td>'+html(c.agent || "—")+'</td>'+
+                '<td>'+(c.status==="Waiting" || c.status==="End unconfirmed" ? "—" : duration(c.duration))+'</td><td>'+html(c.agent || "—")+'</td>'+
                 '<td>'+recording+'</td>'+
               '</tr>';
             }).join("");
