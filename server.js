@@ -1,4 +1,4 @@
-// YDP Unified master + restricted alternative locksmith invoice (v167)
+// YDP Unified master + historical import reporting safeguards (v168)
 const express = require("express");
 const { Pool } = require("pg");
 const fetch = require("node-fetch");
@@ -766,7 +766,9 @@ function renderPaymentChaseHistory(chases = []) {
 
 const legacyJobStatusLabels = {
   completed: "Completed",
-  fully_paid_private: "Fully paid (private)"
+  fully_paid_private: "Fully paid (private)",
+  imported_pending: "Historical pending",
+  imported_cancelled: "Historical cancellation"
 };
 
 const activeJobStatuses = ["account_pending_review", "open", "assigned", "scheduled"];
@@ -8151,9 +8153,9 @@ async function managementPeriodSummary(start, end) {
       COUNT(*) FILTER (WHERE created_at >= $1 AND created_at < $2)::int AS jobs_created,
       COUNT(*) FILTER (WHERE closed_at >= $1 AND closed_at < $2)::int AS jobs_closed,
       COUNT(*) FILTER (
-        WHERE status IN ('cancelled_before_arrival', 'cancelled_onsite')
-        AND COALESCE(closed_at, updated_at, created_at) >= $1
-        AND COALESCE(closed_at, updated_at, created_at) < $2
+        WHERE status IN ('cancelled_before_arrival', 'cancelled_onsite', 'imported_cancelled')
+        AND (CASE WHEN status = 'imported_cancelled' THEN created_at ELSE COALESCE(closed_at, updated_at, created_at) END) >= $1
+        AND (CASE WHEN status = 'imported_cancelled' THEN created_at ELSE COALESCE(closed_at, updated_at, created_at) END) < $2
       )::int AS jobs_cancelled,
       COUNT(*) FILTER (
         WHERE status IN ('awaiting_payment', 'awaiting_balance')
@@ -8203,7 +8205,7 @@ async function managementCampaignRows(start, end) {
       COALESCE(NULLIF(source_campaign, ''), 'Unknown') AS campaign,
       COUNT(*) FILTER (WHERE created_at >= $1 AND created_at < $2)::int AS jobs_created,
       COUNT(*) FILTER (WHERE closed_at >= $1 AND closed_at < $2)::int AS jobs_closed,
-      COUNT(*) FILTER (WHERE status IN ('cancelled_before_arrival', 'cancelled_onsite') AND COALESCE(closed_at, updated_at, created_at) >= $1 AND COALESCE(closed_at, updated_at, created_at) < $2)::int AS cancelled_jobs,
+      COUNT(*) FILTER (WHERE status IN ('cancelled_before_arrival', 'cancelled_onsite', 'imported_cancelled') AND (CASE WHEN status = 'imported_cancelled' THEN created_at ELSE COALESCE(closed_at, updated_at, created_at) END) >= $1 AND (CASE WHEN status = 'imported_cancelled' THEN created_at ELSE COALESCE(closed_at, updated_at, created_at) END) < $2)::int AS cancelled_jobs,
       COUNT(*) FILTER (WHERE status IN ('awaiting_payment', 'awaiting_balance') AND COALESCE(closed_at, updated_at, created_at) >= $1 AND COALESCE(closed_at, updated_at, created_at) < $2)::int AS awaiting_money_jobs,
       COUNT(*) FILTER (WHERE status = 'disputed' AND COALESCE(closed_at, updated_at, created_at) >= $1 AND COALESCE(closed_at, updated_at, created_at) < $2)::int AS disputed_status_jobs,
       COALESCE(SUM(COALESCE(net_value, CASE WHEN final_value IS NOT NULL THEN final_value / 1.2 ELSE 0 END)) FILTER (WHERE closed_at >= $1 AND closed_at < $2), 0)::numeric AS net_value,
@@ -8328,7 +8330,7 @@ app.get("/payment-chasing", async (req, res) => {
   try {
     const selected = String(req.query.view || "active").trim();
     const today = dateInputValue(new Date());
-    const unpaidWhere = `(j.payment_chase_closed_at IS NULL AND (j.status IN ('awaiting_payment', 'awaiting_balance', 'sent_to_pm', 'disputed') OR (j.closed_at IS NOT NULL AND COALESCE(j.customer_paid, FALSE) = FALSE AND COALESCE(j.final_value, 0) > 0 AND COALESCE(j.status, '') <> 'fully_paid'))) `;
+    const unpaidWhere = `(NOT (COALESCE(j.is_imported, FALSE) AND COALESCE(j.imported_from, '') = 'Keys Portal') AND j.payment_chase_closed_at IS NULL AND (j.status IN ('awaiting_payment', 'awaiting_balance', 'sent_to_pm', 'disputed') OR (j.closed_at IS NOT NULL AND COALESCE(j.customer_paid, FALSE) = FALSE AND COALESCE(j.final_value, 0) > 0 AND COALESCE(j.status, '') <> 'fully_paid'))) `;
     const where = selected === "due"
       ? `WHERE ${unpaidWhere} AND pc.next_follow_up_date IS NOT NULL AND pc.next_follow_up_date <= CURRENT_DATE`
       : `WHERE ${unpaidWhere}`;
@@ -9202,7 +9204,7 @@ async function calculateDailyOperationsReport(reportDate) {
       )::int AS hold_jobs,
 
       COUNT(*) FILTER (
-        WHERE COALESCE(status, '') IN ('cancelled_before_arrival','cancelled_onsite')
+        WHERE COALESCE(status, '') IN ('cancelled_before_arrival','cancelled_onsite','imported_cancelled')
       )::int AS cancelled,
 
       COUNT(*) FILTER (
@@ -9560,7 +9562,7 @@ app.get("/reports/daily-operations/jobs", async (req, res) => {
       closed: { title: "Closed", where: `(j.closed_at IS NOT NULL OR COALESCE(j.status,'') IN ('closed','fully_paid','fully_paid_private','awaiting_payment','awaiting_balance','invoiced_account','sent_to_pm','disputed','cancelled_before_arrival','cancelled_onsite'))` },
       billing: { title: "Billing", where: "COALESCE(j.status,'') = 'invoiced_account'" },
       hold: { title: "Hold", where: "COALESCE(j.status,'') = 'sent_to_pm'" },
-      cancelled: { title: "Canceled", where: "COALESCE(j.status,'') IN ('cancelled_before_arrival','cancelled_onsite')" },
+      cancelled: { title: "Canceled", where: "COALESCE(j.status,'') IN ('cancelled_before_arrival','cancelled_onsite','imported_cancelled')" },
       completed: { title: "Completed", where: `((j.closed_at IS NOT NULL OR COALESCE(j.status,'') IN ('closed','fully_paid','fully_paid_private','awaiting_payment','awaiting_balance','invoiced_account','sent_to_pm','disputed')) AND COALESCE(j.status,'') NOT IN ('cancelled_before_arrival','cancelled_onsite'))` },
       fantastic: { title: "Fantastic jobs", where: "UPPER(COALESCE(j.source_campaign,'')) = 'FANTASTIC'" },
       account: { title: "Account jobs", where: "COALESCE(j.account_job,FALSE) = TRUE AND UPPER(COALESCE(j.source_campaign,'')) <> 'FANTASTIC'" }
@@ -9779,12 +9781,13 @@ app.get("/reports/cancellations", async (req, res) => {
         t.id AS technician_id,
         COUNT(*)::int AS total_cancels,
         COUNT(*) FILTER (WHERE j.status = 'cancelled_onsite')::int AS onsite_cancels,
-        COUNT(*) FILTER (WHERE j.status = 'cancelled_before_arrival')::int AS not_onsite_cancels
+        COUNT(*) FILTER (WHERE j.status = 'cancelled_before_arrival')::int AS not_onsite_cancels,
+        COUNT(*) FILTER (WHERE j.status = 'imported_cancelled')::int AS unknown_cancels
       FROM jobs j
       LEFT JOIN technicians t ON t.id = j.assigned_technician_id
-      WHERE j.status IN ('cancelled_onsite', 'cancelled_before_arrival')
-        AND COALESCE(j.closed_at, j.updated_at, j.created_at) >= $1
-        AND COALESCE(j.closed_at, j.updated_at, j.created_at) < $2
+      WHERE j.status IN ('cancelled_onsite', 'cancelled_before_arrival', 'imported_cancelled')
+        AND (CASE WHEN j.status = 'imported_cancelled' THEN j.created_at ELSE COALESCE(j.closed_at, j.updated_at, j.created_at) END) >= $1
+        AND (CASE WHEN j.status = 'imported_cancelled' THEN j.created_at ELSE COALESCE(j.closed_at, j.updated_at, j.created_at) END) < $2
       GROUP BY COALESCE(t.name, 'Unassigned'), t.id
       ORDER BY total_cancels DESC, technician_name ASC
     `, [range.start, range.end]);
@@ -9794,6 +9797,7 @@ app.get("/reports/cancellations", async (req, res) => {
     const totalOnsite = rows.reduce((sum, row) => sum + Number(row.onsite_cancels || 0), 0);
     const totalNotOnsite = rows.reduce((sum, row) => sum + Number(row.not_onsite_cancels || 0), 0);
 
+    const totalUnknown = rows.reduce((sum, row) => sum + Number(row.unknown_cancels || 0), 0);
     const whatsappLines = [
       `Job Cancels ${shortReportDate(range.fromValue)} – ${shortReportDate(range.toValue)}`,
       "",
@@ -9802,10 +9806,10 @@ app.get("/reports/cancellations", async (req, res) => {
         const onsite = Number(row.onsite_cancels || 0);
         const notOnsite = Number(row.not_onsite_cancels || 0);
         const cancelWord = total === 1 ? "cancel" : "cancels";
-        return `${row.technician_name} – ${total} ${cancelWord}: ${onsite} on site, ${notOnsite} not on site`;
+        return `${row.technician_name} – ${total} ${cancelWord}: ${onsite} on site, ${notOnsite} not on site, ${Number(row.unknown_cancels || 0)} unknown (imported)`;
       }),
       "",
-      `TOTAL – ${totalCancels} ${totalCancels === 1 ? "cancel" : "cancels"}: ${totalOnsite} on site, ${totalNotOnsite} not on site`
+      `TOTAL – ${totalCancels} ${totalCancels === 1 ? "cancel" : "cancels"}: ${totalOnsite} on site, ${totalNotOnsite} not on site, ${totalUnknown} unknown (imported)`
     ];
     const whatsappMessage = whatsappLines.join("\n");
 
@@ -9818,6 +9822,7 @@ app.get("/reports/cancellations", async (req, res) => {
           <td><a href="${detailUrl}"><strong>${Number(row.total_cancels || 0)}</strong></a></td>
           <td><a href="${detailUrl}&type=onsite">${Number(row.onsite_cancels || 0)}</a></td>
           <td><a href="${detailUrl}&type=not_onsite">${Number(row.not_onsite_cancels || 0)}</a></td>
+          <td><a href="${detailUrl}&type=unknown">${Number(row.unknown_cancels || 0)}</a></td>
         </tr>
       `;
     }).join("");
@@ -9877,19 +9882,20 @@ app.get("/reports/cancellations", async (req, res) => {
           <h2>Job Cancels ${escapeHtml(shortReportDate(range.fromValue))} – ${escapeHtml(shortReportDate(range.toValue))}</h2>
           <table>
             <thead>
-              <tr><th>Technician</th><th>Total cancels</th><th>On site</th><th>Not on site</th></tr>
+              <tr><th>Technician</th><th>Total cancels</th><th>On site</th><th>Not on site</th><th>Unknown – imported</th></tr>
             </thead>
             <tbody>
-              ${body || `<tr><td colspan="4" class="muted">No cancelled jobs found for this period.</td></tr>`}
+              ${body || `<tr><td colspan="5" class="muted">No cancelled jobs found for this period.</td></tr>`}
               <tr>
                 <td><strong>TOTAL</strong></td>
                 <td><strong>${totalCancels}</strong></td>
                 <td><strong>${totalOnsite}</strong></td>
                 <td><strong>${totalNotOnsite}</strong></td>
+                <td><strong>${totalUnknown}</strong></td>
               </tr>
             </tbody>
           </table>
-          <p class="muted">Click a number to see the underlying cancelled jobs. Date range uses the job's cancellation/closure timestamp.</p>
+          <p class="muted">Click a number to see the underlying cancelled jobs. Live cancellations use the cancellation/closure timestamp. Imported cancellations use the original booking date because the cancellation date and attendance are not confirmed.</p>
         </div>
       </body>
       </html>
@@ -9906,9 +9912,10 @@ app.get("/reports/cancellations/jobs", async (req, res) => {
     const tech = String(req.query.tech || "");
     const type = String(req.query.type || "");
 
-    let statusWhere = `j.status IN ('cancelled_onsite','cancelled_before_arrival')`;
+    let statusWhere = `j.status IN ('cancelled_onsite','cancelled_before_arrival','imported_cancelled')`;
     if (type === "onsite") statusWhere = `j.status = 'cancelled_onsite'`;
     if (type === "not_onsite") statusWhere = `j.status = 'cancelled_before_arrival'`;
+    if (type === "unknown") statusWhere = `j.status = 'imported_cancelled'`;
 
     const params = [range.start, range.end];
     let techWhere = "";
@@ -9924,20 +9931,20 @@ app.get("/reports/cancellations/jobs", async (req, res) => {
       FROM jobs j
       LEFT JOIN technicians t ON t.id = j.assigned_technician_id
       WHERE ${statusWhere}
-        AND COALESCE(j.closed_at, j.updated_at, j.created_at) >= $1
-        AND COALESCE(j.closed_at, j.updated_at, j.created_at) < $2
+        AND (CASE WHEN j.status = 'imported_cancelled' THEN j.created_at ELSE COALESCE(j.closed_at, j.updated_at, j.created_at) END) >= $1
+        AND (CASE WHEN j.status = 'imported_cancelled' THEN j.created_at ELSE COALESCE(j.closed_at, j.updated_at, j.created_at) END) < $2
         ${techWhere}
-      ORDER BY COALESCE(j.closed_at, j.updated_at, j.created_at) ASC, j.id ASC
+      ORDER BY (CASE WHEN j.status = 'imported_cancelled' THEN j.created_at ELSE COALESCE(j.closed_at, j.updated_at, j.created_at) END) ASC, j.id ASC
     `, params);
 
     const rows = result.rows.map(job => `
       <tr>
-        <td>${escapeHtml(formatDateTime(job.closed_at || job.updated_at || job.created_at))}</td>
+        <td>${escapeHtml(formatDateTime(job.status === 'imported_cancelled' ? job.created_at : (job.closed_at || job.updated_at || job.created_at)))}</td>
         <td><a href="/jobs/${job.id}/edit"><strong>${escapeHtml(job.job_number || jobNumber(job.id))}</strong></a></td>
         <td>${escapeHtml(job.technician_name || "Unassigned")}</td>
         <td>${escapeHtml(job.customer_name || "-")}</td>
         <td>${escapeHtml(job.postcode || "-")}</td>
-        <td>${job.status === "cancelled_onsite" ? "On site" : "Not on site"}</td>
+        <td>${job.status === "imported_cancelled" ? "Unknown – imported" : (job.status === "cancelled_onsite" ? "On site" : "Not on site")}</td>
         <td>${job.is_imported ? "Imported" : "Live"}</td>
       </tr>
     `).join("");
@@ -9955,7 +9962,7 @@ app.get("/reports/cancellations/jobs", async (req, res) => {
         </div>
         <div class="panel">
           <table>
-            <thead><tr><th>Cancelled</th><th>Job</th><th>Technician</th><th>Customer</th><th>Postcode</th><th>Cancel type</th><th>Source</th></tr></thead>
+            <thead><tr><th>Cancellation / original booking date</th><th>Job</th><th>Technician</th><th>Customer</th><th>Postcode</th><th>Cancel type</th><th>Source</th></tr></thead>
             <tbody>${rows || `<tr><td colspan="7" class="muted">No matching cancelled jobs found.</td></tr>`}</tbody>
           </table>
         </div>
@@ -11066,7 +11073,7 @@ app.get("/jobs", async (req, res) => {
     const params = [];
 
     if (selectedStatus === "cancelled") {
-      where.push(`j.status IN ('cancelled_before_arrival', 'cancelled_onsite')`);
+      where.push(`j.status IN ('cancelled_before_arrival', 'cancelled_onsite', 'imported_cancelled')`);
     } else if (selectedStatus === "closed_today") {
       where.push(`j.closed_at IS NOT NULL AND DATE(j.closed_at) = CURRENT_DATE`);
     } else if (selectedStatus && selectedStatus !== "all" && selectedStatus !== "active") {
@@ -11194,8 +11201,10 @@ app.get("/jobs", async (req, res) => {
       pool.query(`
         SELECT COUNT(*)::int AS count
         FROM jobs
-        WHERE status IN ('awaiting_payment', 'awaiting_balance', 'sent_to_pm', 'disputed')
-           OR (closed_at IS NOT NULL AND COALESCE(customer_paid, FALSE) = FALSE AND COALESCE(final_value, 0) > 0 AND COALESCE(status, '') <> 'fully_paid')
+        WHERE NOT (COALESCE(is_imported, FALSE) AND COALESCE(imported_from, '') = 'Keys Portal')
+          AND payment_chase_closed_at IS NULL
+          AND (status IN ('awaiting_payment', 'awaiting_balance', 'sent_to_pm', 'disputed')
+           OR (closed_at IS NOT NULL AND COALESCE(customer_paid, FALSE) = FALSE AND COALESCE(final_value, 0) > 0 AND COALESCE(status, '') <> 'fully_paid'))
       `),
       pool.query(`SELECT COUNT(*)::int AS count FROM jobs WHERE status = 'account_pending_review'`),
       pool.query(`
@@ -11246,7 +11255,7 @@ app.get("/jobs", async (req, res) => {
       { value: "active", label: `Active / scheduled jobs (${activeCount})` },
       { value: "all", label: "All orders" },
       { value: "closed_today", label: `Closed today (${closedToday})` },
-      { value: "cancelled", label: `All cancelled jobs (${Number(counts.cancelled_before_arrival || 0) + Number(counts.cancelled_onsite || 0)})` },
+      { value: "cancelled", label: `All cancelled jobs (${Number(counts.cancelled_before_arrival || 0) + Number(counts.cancelled_onsite || 0) + Number(counts.imported_cancelled || 0)})` },
       ...jobStatuses.map(item => ({ value: item.value, label: `${item.label} (${counts[item.value] || 0})` }))
     ];
 
@@ -16521,7 +16530,7 @@ app.get('/tech-workspace/:token', async (req, res) => {
     // Match by this technician ID, and also by any duplicate technician record with the same name.
     // This protects us if a technician was added twice or a job was assigned to an older Ruben/Michele/etc record.
     const values = [tech.id, tech.name];
-    let where = `WHERE (j.assigned_technician_id = $1 OR j.assigned_technician_id IN (SELECT id FROM technicians WHERE LOWER(name) = LOWER($2))) AND COALESCE(j.status, 'open') NOT IN ('closed', 'invoiced_account', 'fully_paid', 'sent_to_pm', 'awaiting_balance', 'awaiting_payment', 'disputed', 'cancelled_by_client_before_arrival', 'cancelled_onsite')`;
+    let where = `WHERE (j.assigned_technician_id = $1 OR j.assigned_technician_id IN (SELECT id FROM technicians WHERE LOWER(name) = LOWER($2))) AND COALESCE(j.status, 'open') NOT IN ('imported_pending', 'imported_cancelled', 'closed', 'invoiced_account', 'fully_paid', 'sent_to_pm', 'awaiting_balance', 'awaiting_payment', 'disputed', 'cancelled_by_client_before_arrival', 'cancelled_onsite')`;
     if (statusFilter) { values.push(statusFilter); where += ` AND j.status = $${values.length}`; }
     if (postcode) { values.push(`%${postcode}%`); where += ` AND COALESCE(j.postcode, '') ILIKE $${values.length}`; }
     if (phone) { values.push(`%${phone}%`); where += ` AND COALESCE(j.customer_phone, '') ILIKE $${values.length}`; }
