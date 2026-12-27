@@ -8192,7 +8192,16 @@ async function managementPeriodSummary(start, end) {
       COUNT(*) FILTER (WHERE created_at >= $1 AND created_at < $2)::int AS disputes_created,
       COUNT(*) FILTER (WHERE status NOT IN ('resolved', 'rejected', 'refund_processed'))::int AS open_disputes,
       COALESCE(SUM(COALESCE(disputed_amount, 0)) FILTER (WHERE created_at >= $1 AND created_at < $2), 0)::numeric AS disputed_amount,
-      COALESCE(SUM(COALESCE(refund_amount, 0)) FILTER (WHERE created_at >= $1 AND created_at < $2), 0)::numeric AS refund_amount
+      COALESCE(SUM(COALESCE(refund_amount, 0)) FILTER (WHERE created_at >= $1 AND created_at < $2), 0)::numeric AS refund_amount,
+      COUNT(*) FILTER (WHERE refund_requested_at >= $1 AND refund_requested_at < $2)::int AS refund_requests,
+      COUNT(*) FILTER (WHERE refund_requested_at >= $1 AND refund_requested_at < $2 AND refund_approved_at IS NULL AND refund_rejected_at IS NULL AND refund_completed_at IS NULL)::int AS refund_pending_approval,
+      COALESCE(SUM(refund_amount) FILTER (WHERE refund_requested_at >= $1 AND refund_requested_at < $2 AND refund_approved_at IS NULL AND refund_rejected_at IS NULL AND refund_completed_at IS NULL),0)::numeric AS refund_pending_value,
+      COUNT(*) FILTER (WHERE refund_approved_at >= $1 AND refund_approved_at < $2 AND refund_rejected_at IS NULL AND refund_completed_at IS NULL)::int AS refund_pending_completion,
+      COALESCE(SUM(refund_amount) FILTER (WHERE refund_approved_at >= $1 AND refund_approved_at < $2 AND refund_rejected_at IS NULL AND refund_completed_at IS NULL),0)::numeric AS refund_pending_completion_value,
+      COUNT(*) FILTER (WHERE refund_rejected_at >= $1 AND refund_rejected_at < $2)::int AS refund_declined,
+      COUNT(*) FILTER (WHERE refund_completed_at >= $1 AND refund_completed_at < $2)::int AS refund_completed_count,
+      COALESCE(SUM(refund_amount) FILTER (WHERE refund_completed_at >= $1 AND refund_completed_at < $2),0)::numeric AS refund_completed_value,
+      COUNT(*) FILTER (WHERE refund_completed_at >= $1 AND refund_completed_at < $2 AND refund_amount IS NULL)::int AS refund_completed_missing_value
     FROM disputes
   `, [start, end]);
 
@@ -8761,6 +8770,20 @@ UNION ALL SELECT 'payment',label,COUNT(*)::int FROM payment GROUP BY label`, [st
   return result.rows;
 }
 
+async function reportsVisualCancellations(start,end) {
+  const result = await pool.query(`SELECT COALESCE(t.name,'Unassigned') AS technician_name,
+   COUNT(*)::int AS total_cancels,
+   COUNT(*) FILTER (WHERE j.status='cancelled_onsite')::int AS onsite_cancels,
+   COUNT(*) FILTER (WHERE j.status='cancelled_before_arrival')::int AS not_onsite_cancels,
+   COUNT(*) FILTER (WHERE j.status='imported_cancelled')::int AS unknown_cancels
+ FROM jobs j LEFT JOIN technicians t ON t.id=j.assigned_technician_id
+ WHERE j.status IN ('cancelled_onsite','cancelled_before_arrival','imported_cancelled')
+ AND (CASE WHEN j.status='imported_cancelled' THEN j.created_at ELSE COALESCE(j.closed_at,j.updated_at,j.created_at) END)>=$1
+ AND (CASE WHEN j.status='imported_cancelled' THEN j.created_at ELSE COALESCE(j.closed_at,j.updated_at,j.created_at) END)<$2
+ GROUP BY 1 ORDER BY 2 DESC,1`,[start,end]);
+  return result.rows;
+}
+
 app.get("/reports/management", async (req, res) => {
   try {
     const nowParts = londonDateParts();
@@ -8774,7 +8797,7 @@ app.get("/reports/management", async (req, res) => {
 
     const selectedRange = buildReportRange(req.query.range ? req.query : { ...req.query, range: "this_month" });
 
-    const [thisWeek, lastWeek, thisMonth, lastMonth, selectedSummary, weeklyTrend, monthlyTrend, campaignRows, technicianRows, problemJobs, visualRows] = await Promise.all([
+    const [thisWeek, lastWeek, thisMonth, lastMonth, selectedSummary, weeklyTrend, monthlyTrend, campaignRows, technicianRows, problemJobs, visualRows, cancelRows] = await Promise.all([
       managementPeriodSummary(thisWeekStart, addDays(today, 1)),
       managementPeriodSummary(lastWeekStart, thisWeekStart),
       managementPeriodSummary(thisMonthStart, addDays(today, 1)),
@@ -8785,11 +8808,17 @@ app.get("/reports/management", async (req, res) => {
       managementCampaignRows(selectedRange.start, selectedRange.end),
       managementTechnicianRows(selectedRange.start, selectedRange.end),
       managementProblemJobs(selectedRange.start, selectedRange.end),
-      reportsVisualBreakdown(selectedRange.start, selectedRange.end)
+      reportsVisualBreakdown(selectedRange.start, selectedRange.end),
+      reportsVisualCancellations(selectedRange.start, selectedRange.end)
     ]);
 
     const selectedGross = Number(selectedSummary.gross_value || 0);
     const selectedMaterials = Number(selectedSummary.materials_cost || 0);
+    const cancelCount = key => cancelRows.reduce((total,row)=>total+reportsVisualNumber(row[key]),0);
+    const bookedCohort = visualRows.filter(r=>r.kind==="status");
+    const bookedTotal = bookedCohort.reduce((total,r)=>total+reportsVisualNumber(r.value),0);
+    const bookedCancelled = bookedCohort.filter(r=>["cancelled_before_arrival","cancelled_onsite","imported_cancelled"].includes(r.label)).reduce((total,r)=>total+reportsVisualNumber(r.value),0);
+    const cancellationRate = bookedTotal ? (100*bookedCancelled/bookedTotal).toFixed(1)+"%" : "—";
     const campaignBody = campaignRows.map(row => {
       const gross = Number(row.gross_value || 0);
       const materials = Number(row.materials_cost || 0);
@@ -8870,7 +8899,9 @@ app.get("/reports/management", async (req, res) => {
         <div class="metric-grid">
           ${managementMetricCard("Jobs booked", Number(selectedSummary.jobs_created || 0), selectedRange.label)}
           ${managementMetricCard("Jobs closed", Number(selectedSummary.jobs_closed || 0), "closed within range")}
-          ${managementMetricCard("Cancelled", Number(selectedSummary.jobs_cancelled || 0), "before arrival + onsite")}
+          ${managementMetricCard("Cancelled", Number(selectedSummary.jobs_cancelled || 0), "includes imported cancellations")}
+          ${managementMetricCard("Cancelled booking rate", cancellationRate, `${bookedCancelled} of ${bookedTotal} bookings currently cancelled`)}
+          ${managementMetricCard("Refunds completed", reportsVisualMoney(selectedSummary.refund_completed_value), `${Number(selectedSummary.refund_completed_count || 0)} recorded completions within range`)}
           ${managementMetricCard("New disputes", Number(selectedSummary.disputes_created || 0), `${Number(selectedSummary.open_disputes || 0)} currently open`)}
           ${managementMetricCard("NET value", money(selectedSummary.net_value || 0), "before VAT")}
           ${managementMetricCard("VAT value", money(selectedSummary.vat_value || 0), "20% UK VAT")}
@@ -8891,12 +8922,42 @@ app.get("/reports/management", async (req, res) => {
           ${reportsVisualBars("Campaign job value", "Gross value of closed jobs · leading campaigns from report", reportsVisualTop(campaignRows,"campaign","gross_value"),reportsVisualMoney)}
           ${reportsVisualBars("Technician workload", "Closed jobs · leading technicians from report", reportsVisualTop(technicianRows,"technician_name","jobs_closed"))}
         </div>
+        <h2 class="report-visual-section">Refunds and cancellations — ${escapeHtml(selectedRange.label)}</h2>
+        <div class="metric-grid">
+          ${managementMetricCard("Refund requests", Number(selectedSummary.refund_requests || 0), "requested within range")}
+          ${managementMetricCard("Awaiting approval", reportsVisualMoney(selectedSummary.refund_pending_value), `${Number(selectedSummary.refund_pending_approval || 0)} requests in range still pending`)}
+          ${managementMetricCard("Approved, not completed", reportsVisualMoney(selectedSummary.refund_pending_completion_value), `${Number(selectedSummary.refund_pending_completion || 0)} approvals in range still outstanding`)}
+          ${managementMetricCard("Refunds declined", Number(selectedSummary.refund_declined || 0), "declined within range")}
+          ${managementMetricCard("Cancelled on site", cancelCount("onsite_cancels"), "cancellations in range")}
+          ${managementMetricCard("Cancelled before arrival", cancelCount("not_onsite_cancels"), "cancellations in range")}
+          ${managementMetricCard("Imported cancellations", cancelCount("unknown_cancels"), "attendance unknown")}
+        </div>
+        <div class="report-visual-grid">
+          ${reportsVisualBars("Cancellation breakdown","Imported cancellation dates use original booking date; attendance is unknown.",[
+            {label:"On site",value:cancelCount("onsite_cancels"),color:"red"},
+            {label:"Before arrival",value:cancelCount("not_onsite_cancels"),color:"amber"},
+            {label:"Imported / attendance unknown",value:cancelCount("unknown_cancels"),color:"slate"}
+          ])}
+          ${reportsVisualBars("Cancellations by technician","Recorded assignment · counts, not cancellation rates or fault attribution.",reportsVisualTop(cancelRows,"technician_name","total_cancels"))}
+          ${reportsVisualBars("Refund activity","Events in the selected period; a refund may appear in more than one stage.",[
+            {label:"Requested",value:selectedSummary.refund_requests,color:"blue"},
+            {label:"Completed",value:selectedSummary.refund_completed_count},
+            {label:"Declined",value:selectedSummary.refund_declined,color:"red"}
+          ])}
+          ${reportsVisualTrend("Completed refund value by month","Recorded portal completions · last six calendar months, current month to date",monthlyTrend,"refund_completed_value",reportsVisualMoney)}
+        </div>
+        <div class="report-visual-note">Refund charts include recorded portal refund workflow activity only. Historical Keys Portal refunds may not be represented. ${Number(selectedSummary.refund_completed_missing_value||0)>0?escapeHtml(String(selectedSummary.refund_completed_missing_value)+" completed refund(s) have no recorded amount."):""} Cancellation counts do not estimate lost revenue.</div>
+        <div class="page-actions">
+          <a class="action-button dark" href="/reports/cancellations?from=${escapeHtml(selectedRange.fromValue)}&amp;to=${escapeHtml(selectedRange.toValue)}">View cancellation details</a>
+          <a class="action-button dark" href="/reports/detail?type=refund_approval">View current refund approval queue</a>
+        </div>
         <h2 class="report-visual-section">Business trends</h2>
         <div class="report-visual-grid">
           ${reportsVisualTrend("Gross job value by month","Last six calendar months · current month to date",monthlyTrend,"gross_value",reportsVisualMoney)}
           ${reportsVisualTrend("Jobs booked by month","Last six calendar months · current month to date",monthlyTrend,"jobs_created")}
           ${reportsVisualTrend("Jobs closed by week","Last eight weeks · current week to date",weeklyTrend,"jobs_closed")}
           ${reportsVisualTrend("Cancellations by week","Last eight weeks · current week to date",weeklyTrend,"jobs_cancelled")}
+          ${reportsVisualTrend("Refunds completed by week","Recorded refund completions · last eight weeks",weeklyTrend,"refund_completed_count")}
         </div>
         <div class="grid-2">
           <div class="panel"><h2>This week vs last week</h2><table><thead><tr><th>Metric</th><th>This week</th><th>Last week</th><th>Movement</th></tr></thead><tbody>
@@ -8904,6 +8965,8 @@ app.get("/reports/management", async (req, res) => {
             ${managementComparisonRow("Jobs closed", thisWeek.jobs_closed, lastWeek.jobs_closed)}
             ${managementComparisonRow("Cancelled", thisWeek.jobs_cancelled, lastWeek.jobs_cancelled)}
             ${managementComparisonRow("New disputes", thisWeek.disputes_created, lastWeek.disputes_created)}
+            ${managementComparisonRow("Completed refunds", thisWeek.refund_completed_count, lastWeek.refund_completed_count)}
+            ${managementComparisonRow("Completed refund value", thisWeek.refund_completed_value, lastWeek.refund_completed_value, money)}
             ${managementComparisonRow("Gross value", thisWeek.gross_value, lastWeek.gross_value, money)}
             ${managementComparisonRow("Materials", thisWeek.materials_cost, lastWeek.materials_cost, money)}
             ${managementComparisonRow("Average job value", thisWeek.average_job_value, lastWeek.average_job_value, money)}
@@ -8913,6 +8976,8 @@ app.get("/reports/management", async (req, res) => {
             ${managementComparisonRow("Jobs closed", thisMonth.jobs_closed, lastMonth.jobs_closed)}
             ${managementComparisonRow("Cancelled", thisMonth.jobs_cancelled, lastMonth.jobs_cancelled)}
             ${managementComparisonRow("New disputes", thisMonth.disputes_created, lastMonth.disputes_created)}
+            ${managementComparisonRow("Completed refunds", thisMonth.refund_completed_count, lastMonth.refund_completed_count)}
+            ${managementComparisonRow("Completed refund value", thisMonth.refund_completed_value, lastMonth.refund_completed_value, money)}
             ${managementComparisonRow("Gross value", thisMonth.gross_value, lastMonth.gross_value, money)}
             ${managementComparisonRow("Materials", thisMonth.materials_cost, lastMonth.materials_cost, money)}
             ${managementComparisonRow("Average job value", thisMonth.average_job_value, lastMonth.average_job_value, money)}
