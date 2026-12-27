@@ -8923,8 +8923,9 @@ app.get("/reports/detail", async (req, res) => {
           ORDER BY chase_date DESC NULLS LAST, created_at DESC
           LIMIT 1
         ) pc ON TRUE
-        WHERE j.status IN ('awaiting_payment', 'awaiting_balance', 'sent_to_pm')
-           OR (COALESCE(j.final_value, 0) > 0 AND COALESCE(j.customer_paid, FALSE) = FALSE AND j.closed_at IS NOT NULL)
+        WHERE NOT (COALESCE(j.is_imported, FALSE) AND COALESCE(j.imported_from, '') = 'Keys Portal')
+          AND (j.status IN ('awaiting_payment', 'awaiting_balance', 'sent_to_pm')
+           OR (COALESCE(j.final_value, 0) > 0 AND COALESCE(j.customer_paid, FALSE) = FALSE AND j.closed_at IS NOT NULL))
         ORDER BY COALESCE(pc.next_follow_up_date, j.closed_at, j.updated_at, j.created_at) ASC NULLS LAST
       `);
       rows = result.rows;
@@ -9315,8 +9316,9 @@ app.get("/reports", async (req, res) => {
       pool.query(`
         SELECT COUNT(*)::int AS count, COALESCE(SUM(COALESCE(final_value, 0)), 0)::numeric AS value
         FROM jobs
-        WHERE status IN ('awaiting_payment', 'awaiting_balance', 'sent_to_pm')
-           OR (COALESCE(final_value, 0) > 0 AND COALESCE(customer_paid, FALSE) = FALSE AND closed_at IS NOT NULL)
+        WHERE NOT (COALESCE(is_imported, FALSE) AND COALESCE(imported_from, '') = 'Keys Portal')
+          AND (status IN ('awaiting_payment', 'awaiting_balance', 'sent_to_pm')
+           OR (COALESCE(final_value, 0) > 0 AND COALESCE(customer_paid, FALSE) = FALSE AND closed_at IS NOT NULL))
       `),
       pool.query(`
         SELECT COUNT(DISTINCT COALESCE(j.id, d.job_id))::int AS count,
