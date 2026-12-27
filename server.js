@@ -8699,6 +8699,68 @@ app.post("/jobs/:id/payment-chase/close", async (req, res) => {
   }
 });
 
+function reportsVisualStyles(){return `
+.report-visual-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:18px 0}
+.report-visual-card{min-width:0;padding:20px;border:1px solid #e3e8ec;border-radius:16px;background:#fff;box-shadow:0 2px 6px #26323a09}
+.report-visual-card h2{font-size:18px;margin:0 0 5px}
+.report-visual-note{font-size:12px;color:#64748b;line-height:1.55;margin:0 0 18px}
+.report-visual-row{margin:0 0 13px}.report-visual-row:last-child{margin-bottom:0}
+.report-visual-label{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:13px;font-weight:600;margin-bottom:6px;overflow-wrap:anywhere}
+.report-visual-label strong{white-space:nowrap;font-variant-numeric:tabular-nums}
+.report-visual-track{height:10px;background:#e8edf0;border-radius:4px;overflow:hidden}
+.report-visual-bar{height:100%;border-radius:4px;background:#168451}.report-visual-bar.blue{background:#3976a8}.report-visual-bar.amber{background:#bd8125}.report-visual-bar.red{background:#c25142}.report-visual-bar.slate{background:#64748b}
+.report-visual-trend{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(65px,1fr);align-items:end;gap:12px;min-height:180px;overflow-x:auto;padding:5px 0 4px}
+.report-visual-col{text-align:center;min-width:0}.report-visual-col-value{font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;margin-bottom:4px}
+.report-visual-col-track{height:130px;display:flex;align-items:end;justify-content:center;border-bottom:1px solid #dfe5e9}.report-visual-col-fill{width:62%;max-width:48px;background:#168451;border-radius:5px 5px 0 0}
+.report-visual-col-label{font-size:11px;color:#64748b;margin-top:7px;line-height:1.4}.report-visual-empty{color:#64748b;font-size:13px;padding:12px 0}
+.report-visual-section{font-size:21px;margin:28px 0 4px}.report-visual-banner{border:1px solid #e4d7b1;background:#fffcf2;padding:12px 16px;border-radius:10px;color:#675126;font-size:13px;line-height:1.5;margin:12px 0}
+.report-visual-table{overflow-x:auto}.report-visual-table table{min-width:760px}
+@media(max-width:1100px){.report-visual-grid{grid-template-columns:1fr}}
+@media(max-width:600px){.report-visual-card{padding:14px}.report-visual-trend{gap:7px}.report-visual-label{font-size:12px}}
+@media print{.report-visual-card{break-inside:avoid;box-shadow:none}.report-visual-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+`;}
+
+function reportsVisualNumber(value){return Number.isFinite(Number(value))?Number(value):0;}
+
+function reportsVisualMoney(value){return new Intl.NumberFormat("en-GB",{style:"currency",currency:"GBP",maximumFractionDigits:2}).format(reportsVisualNumber(value));}
+
+function reportsVisualBars(title,note,items,formatter=reportsVisualNumber){
+const rows=items.map(x=>({...x,value:reportsVisualNumber(x.value)}));const max=Math.max(0,...rows.map(x=>Math.max(0,x.value)));const colors=new Set(["blue","amber","red","slate"]);
+return `<section class="report-visual-card"><h2>${escapeHtml(title)}</h2><p class="report-visual-note">${escapeHtml(note)}</p>${!rows.length?'<p class="report-visual-empty">No records for this period.</p>':rows.map(x=>`<div class="report-visual-row"><div class="report-visual-label"><span>${escapeHtml(x.label)}</span><strong>${escapeHtml(formatter(x.value))}</strong></div><div class="report-visual-track" aria-hidden="true"><div class="report-visual-bar ${colors.has(x.color)?x.color:""}" style="width:${max?Math.min(100,Math.max(0,x.value/max*100)).toFixed(2):0}%"></div></div></div>`).join("")}</section>`;
+}
+
+function reportsVisualTrend(title,note,rows,key,formatter=reportsVisualNumber){
+const items=rows.map(r=>({label:r.label,value:reportsVisualNumber((r.summary||{})[key])}));const max=Math.max(0,...items.map(x=>Math.max(0,x.value)));
+return `<section class="report-visual-card"><h2>${escapeHtml(title)}</h2><p class="report-visual-note">${escapeHtml(note)}</p>${!items.length?'<p class="report-visual-empty">No records for this period.</p>':`<div class="report-visual-trend">${items.map(x=>`<div class="report-visual-col" title="${escapeHtml(x.label+" · "+formatter(x.value))}"><div class="report-visual-col-value">${escapeHtml(formatter(x.value))}</div><div class="report-visual-col-track" aria-hidden="true"><div class="report-visual-col-fill" style="height:${max?Math.min(100,Math.max(0,x.value/max*100)).toFixed(2):0}%"></div></div><div class="report-visual-col-label">${escapeHtml(x.label)}</div></div>`).join("")}</div>`}</section>`;
+}
+
+function reportsVisualTop(rows,labelKey,valueKey,limit=8){
+const sorted=rows.map(r=>({label:r[labelKey]||"Unknown",value:reportsVisualNumber(r[valueKey])})).sort((a,b)=>b.value-a.value);const out=sorted.slice(0,limit);if(sorted.length>limit)out.push({label:"Other listed groups",value:sorted.slice(limit).reduce((a,r)=>a+r.value,0),color:"slate"});return out;
+}
+
+async function reportsVisualBreakdown(start,end) {
+  const result = await pool.query(`WITH booked AS (
+  SELECT COALESCE(NULLIF(TRIM(job_type),''),'Unknown') AS category,
+         COALESCE(NULLIF(TRIM(status),''),'Unknown') AS status
+  FROM jobs WHERE created_at >= $1 AND created_at < $2
+), closed AS (
+  SELECT LOWER(CONCAT_WS(' ',payment_method,payment_method_1,payment_method_2)) AS methods
+  FROM jobs WHERE closed_at >= $1 AND closed_at < $2
+), flags AS (
+  SELECT methods ~ 'card|stripe' AS card, methods ~ 'cash' AS cash,
+         methods ~ 'bank|bacs|transfer' AS bank, methods ~ 'cheque|check' AS cheque
+  FROM closed
+), payment AS (
+  SELECT CASE WHEN card::int+cash::int+bank::int+cheque::int>1 THEN 'Multiple methods'
+       WHEN card THEN 'Card' WHEN cash THEN 'Cash' WHEN bank THEN 'Bank transfer / BACS'
+       WHEN cheque THEN 'Cheque' ELSE 'Other / not recorded' END AS label FROM flags
+)
+SELECT 'category' AS kind,category AS label,COUNT(*)::int AS value FROM booked GROUP BY category
+UNION ALL SELECT 'status',status,COUNT(*)::int FROM booked GROUP BY status
+UNION ALL SELECT 'payment',label,COUNT(*)::int FROM payment GROUP BY label`, [start,end]);
+  return result.rows;
+}
+
 app.get("/reports/management", async (req, res) => {
   try {
     const nowParts = londonDateParts();
@@ -8712,7 +8774,7 @@ app.get("/reports/management", async (req, res) => {
 
     const selectedRange = buildReportRange(req.query.range ? req.query : { ...req.query, range: "this_month" });
 
-    const [thisWeek, lastWeek, thisMonth, lastMonth, selectedSummary, weeklyTrend, monthlyTrend, campaignRows, technicianRows, problemJobs] = await Promise.all([
+    const [thisWeek, lastWeek, thisMonth, lastMonth, selectedSummary, weeklyTrend, monthlyTrend, campaignRows, technicianRows, problemJobs, visualRows] = await Promise.all([
       managementPeriodSummary(thisWeekStart, addDays(today, 1)),
       managementPeriodSummary(lastWeekStart, thisWeekStart),
       managementPeriodSummary(thisMonthStart, addDays(today, 1)),
@@ -8722,7 +8784,8 @@ app.get("/reports/management", async (req, res) => {
       managementTrendRows("month", 6),
       managementCampaignRows(selectedRange.start, selectedRange.end),
       managementTechnicianRows(selectedRange.start, selectedRange.end),
-      managementProblemJobs(selectedRange.start, selectedRange.end)
+      managementProblemJobs(selectedRange.start, selectedRange.end),
+      reportsVisualBreakdown(selectedRange.start, selectedRange.end)
     ]);
 
     const selectedGross = Number(selectedSummary.gross_value || 0);
@@ -8781,7 +8844,7 @@ app.get("/reports/management", async (req, res) => {
     res.send(`
       <!DOCTYPE html>
       <html>
-      <head><title>Management Performance Report</title><style>${sharedStyles()}</style></head>
+      <head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Management Performance Report</title><style>${sharedStyles()}${reportsVisualStyles()}</style></head>
       <body>
         ${nav(req)}
         <h1>Management Performance Report</h1>
@@ -8789,7 +8852,8 @@ app.get("/reports/management", async (req, res) => {
 
         <div class="page-actions">
           <a class="action-button dark" href="/reports">Back to Reports</a>
-          <a class="action-button" href="/reports/daily-operations.pdf?date=${escapeHtml(normaliseReportDate(report.report_date))}">Download Report PDF</a>
+          <a class="action-button" href="/reports/jobs.csv?range=custom&amp;from=${escapeHtml(selectedRange.fromValue)}&amp;to=${escapeHtml(selectedRange.toValue)}">Download booked jobs CSV</a>
+          <a class="action-button dark" href="/reports/management?range=last_month">Last month</a>
           ${reportPeriodLinks(selectedRange.range).replaceAll('/reports?', '/reports/management?')}
         </div>
 
@@ -8811,9 +8875,29 @@ app.get("/reports/management", async (req, res) => {
           ${managementMetricCard("NET value", money(selectedSummary.net_value || 0), "before VAT")}
           ${managementMetricCard("VAT value", money(selectedSummary.vat_value || 0), "20% UK VAT")}
           ${managementMetricCard("Gross value", money(selectedGross), "inc VAT")}
-          ${managementMetricCard("After materials", money(selectedGross - selectedMaterials), `${money(selectedMaterials)} materials`)}
+          ${managementMetricCard("After materials", money(selectedGross - selectedMaterials), "Gross less materials · not profit")}
+          ${managementMetricCard("Materials", money(selectedMaterials), "closed within range")}
+          ${managementMetricCard("Average job value", money(selectedSummary.average_job_value || 0), "gross · non-zero closed jobs")}
+          ${managementMetricCard("Awaiting money", Number(selectedSummary.awaiting_money_jobs || 0), "payment or balance outstanding within range")}
         </div>
 
+        <div class="report-visual-banner">Financial reporting uses the existing portal date rules: booked jobs use creation date; financial values use recorded closure date. Historical Keys Portal commission and reporting dates are under reconciliation. Gross less materials is not net profit.</div>
+        <h2 class="report-visual-section">Performance — ${escapeHtml(selectedRange.label)}</h2>
+        <div class="report-visual-grid">
+          ${reportsVisualBars("Job categories", "Jobs booked in the selected period · largest categories first", reportsVisualTop(visualRows.filter(r=>r.kind==="category"),"label","value"))}
+          ${reportsVisualBars("Current status of booked jobs", "Latest portal status of jobs booked in the selected period", visualRows.filter(r=>r.kind==="status").sort((a,b)=>b.value-a.value).map(r=>({label:jobStatusLabel(r.label),value:r.value,color:r.label.includes("cancel")?"red":r.label==="imported_pending"?"amber":"blue"})))}
+          ${reportsVisualBars("Payment methods", "Closed jobs by recorded payment method · split payments counted once", visualRows.filter(r=>r.kind==="payment").sort((a,b)=>b.value-a.value).map(r=>({label:r.label,value:r.value,color:"blue"})))}
+          ${reportsVisualBars("Technician job value", "Gross value of closed jobs · leading technicians from report", reportsVisualTop(technicianRows,"technician_name","gross_value"),reportsVisualMoney)}
+          ${reportsVisualBars("Campaign job value", "Gross value of closed jobs · leading campaigns from report", reportsVisualTop(campaignRows,"campaign","gross_value"),reportsVisualMoney)}
+          ${reportsVisualBars("Technician workload", "Closed jobs · leading technicians from report", reportsVisualTop(technicianRows,"technician_name","jobs_closed"))}
+        </div>
+        <h2 class="report-visual-section">Business trends</h2>
+        <div class="report-visual-grid">
+          ${reportsVisualTrend("Gross job value by month","Last six calendar months · current month to date",monthlyTrend,"gross_value",reportsVisualMoney)}
+          ${reportsVisualTrend("Jobs booked by month","Last six calendar months · current month to date",monthlyTrend,"jobs_created")}
+          ${reportsVisualTrend("Jobs closed by week","Last eight weeks · current week to date",weeklyTrend,"jobs_closed")}
+          ${reportsVisualTrend("Cancellations by week","Last eight weeks · current week to date",weeklyTrend,"jobs_cancelled")}
+        </div>
         <div class="grid-2">
           <div class="panel"><h2>This week vs last week</h2><table><thead><tr><th>Metric</th><th>This week</th><th>Last week</th><th>Movement</th></tr></thead><tbody>
             ${managementComparisonRow("Jobs booked", thisWeek.jobs_created, lastWeek.jobs_created)}
@@ -9305,7 +9389,7 @@ app.get("/reports", async (req, res) => {
     const tomorrow = addDays(today, 1);
 
     const dailyReportDate = dailyReportDateValue();
-    const [paidWeek, awaiting, disputed, chargebacks, refundsAwaitingApproval, dailyOps] = await Promise.all([
+    const [paidWeek, awaiting, disputed, chargebacks, refundsAwaitingApproval, dailyOps, overviewBreakdown] = await Promise.all([
       pool.query(`
         SELECT COUNT(*)::int AS count, COALESCE(SUM(COALESCE(final_value, 0)), 0)::numeric AS value
         FROM jobs
@@ -9344,7 +9428,8 @@ app.get("/reports", async (req, res) => {
           AND refund_rejected_at IS NULL
           AND refund_completed_at IS NULL
       `),
-      pool.query(`SELECT * FROM daily_operations_reports WHERE report_date = $1`, [dailyReportDate])
+      pool.query(`SELECT * FROM daily_operations_reports WHERE report_date = $1`, [dailyReportDate]),
+      reportsVisualBreakdown(weekStart, tomorrow)
     ]);
 
     const paidRow = paidWeek.rows[0] || {};
@@ -9357,14 +9442,14 @@ app.get("/reports", async (req, res) => {
     res.send(`
       <!DOCTYPE html>
       <html>
-      <head><title>Reports</title><style>${sharedStyles()}</style></head>
+      <head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reports</title><style>${sharedStyles()}${reportsVisualStyles()}</style></head>
       <body>
         ${nav(req)}
         <h1>Reports</h1>
         <div class="subtitle">Clean management overview. Click any metric to see the underlying jobs, dates and technician names.</div>
 
         <div class="page-actions">
-          <a class="action-button" href="/reports/management?range=this_month">Management Report</a>
+          <a class="action-button" href="/reports/management?range=this_month">Performance dashboard &amp; date filters</a>
           <a class="action-button" href="/reports/cancellations">Cancellation Report</a>
           <a class="action-button amber" href="/reports/jobs.csv?range=this_week">Download jobs CSV</a>
           <a class="action-button dark" href="/reports/invoices.csv">Invoices CSV</a>
@@ -9380,6 +9465,13 @@ app.get("/reports", async (req, res) => {
           ${managementReportCard("Daily Operations Report", Number(dailyOpsRow.jobs_booked || 0), `${dailyReportDisplayDate(dailyOpsRow.report_date)} · ${Number(dailyOpsRow.completed || 0)} completed`, `/reports/daily-operations?date=${escapeHtml(String(dailyOpsRow.report_date).slice(0,10))}`, "")}
         </div>
 
+        <h2 class="report-visual-section">This week at a glance</h2>
+        <div class="report-visual-grid">
+          ${reportsVisualBars("Job categories", "Jobs booked this week", reportsVisualTop(overviewBreakdown.filter(r=>r.kind==="category"),"label","value"))}
+          ${reportsVisualBars("Payment methods", "Closed jobs this week · split payments counted once", overviewBreakdown.filter(r=>r.kind==="payment").sort((a,b)=>b.value-a.value).map(r=>({label:r.label,value:r.value,color:"blue"})))}
+          ${reportsVisualBars("Current status of booked jobs", "Latest portal status of jobs booked this week", overviewBreakdown.filter(r=>r.kind==="status").sort((a,b)=>b.value-a.value).map(r=>({label:jobStatusLabel(r.label),value:r.value,color:r.label.includes("cancel")?"red":"blue"})))}
+          ${reportsVisualBars("Items requiring financial attention","Current amounts · categories may overlap and must not be added together", [{label:"Awaiting payment",value:awaitingRow.value,color:"amber"},{label:"Disputed",value:disputedRow.value,color:"red"},{label:"Chargebacks",value:chargebackRow.value,color:"red"},{label:"Refunds needing approval",value:refundApprovalRow.value,color:"amber"}],reportsVisualMoney)}
+        </div>
         <div class="panel">
           <h2>What each number means</h2>
           <table>
