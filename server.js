@@ -8709,6 +8709,11 @@ app.post("/jobs/:id/payment-chase/close", async (req, res) => {
 });
 
 function reportsVisualStyles(){return `
+.pillar-nav{display:flex;gap:10px;flex-wrap:wrap;margin:20px 0}.pillar-nav a{background:#fff;border:1px solid #dfe5e9;padding:10px 16px;border-radius:8px;color:#213247;text-decoration:none;font-weight:700}
+.pillar{--pillar:#168451;border:1px solid #dfe5e9;border-top:5px solid var(--pillar);padding:20px;border-radius:13px;margin:20px 0;background:#f7f9fa;scroll-margin-top:16px}
+.speed-pillar{--pillar:#3976a8}.quality-pillar{--pillar:#8055a8}.pillar-heading{margin:0 0 16px;color:var(--pillar);font-size:23px}.pillar .metric-grid{margin:0 0 12px}.pillar .report-visual-col-fill{background:var(--pillar)}.pillar .report-visual-grid{margin:14px 0}.pillar .report-visual-note{margin-top:12px}.pillar .page-actions{margin-top:12px}
+@media(max-width:600px){.pillar{padding:12px}.pillar-nav a{flex:1;text-align:center;padding:9px 5px}}
+
 .report-visual-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:18px 0}
 .report-visual-card{min-width:0;padding:20px;border:1px solid #e3e8ec;border-radius:16px;background:#fff;box-shadow:0 2px 6px #26323a09}
 .report-visual-card h2{font-size:18px;margin:0 0 5px}
@@ -8784,6 +8789,30 @@ async function reportsVisualCancellations(start,end) {
   return result.rows;
 }
 
+function reportsPillarDuration(value, count) {
+  if(Number(count||0)<5 || value===null || value===undefined || value==="" || !Number.isFinite(Number(value))) return "—";
+  const minutes=Math.max(0,Math.round(Number(value)));
+  return minutes>=60 ? Math.floor(minutes/60)+"h "+minutes%60+"m" : minutes+"m";
+}
+async function reportsPillarSpeed(start,end) {
+  const result=await pool.query(`WITH eligible AS (
+ SELECT created_at, closed_at, assigned_at, onsite_at
+ FROM jobs
+ WHERE closed_at >= $1 AND closed_at < $2
+ AND NOT COALESCE(is_imported,FALSE) AND COALESCE(imported_from,'')=''
+ AND status IN ('closed','fully_paid','sent_to_pm','awaiting_balance','awaiting_payment','disputed')
+ AND scheduled_at IS NULL AND UPPER(TRIM(COALESCE(job_type,''))) NOT LIKE '%RECALL%'
+), timing AS (
+ SELECT CASE WHEN closed_at>=created_at THEN EXTRACT(EPOCH FROM (closed_at-created_at))/60 END AS close_mins,
+ CASE WHEN assigned_at>=created_at AND assigned_at<=closed_at THEN EXTRACT(EPOCH FROM (assigned_at-created_at))/60 END AS assign_mins,
+ CASE WHEN onsite_at>=created_at AND onsite_at<=closed_at THEN EXTRACT(EPOCH FROM (onsite_at-created_at))/60 END AS onsite_mins
+ FROM eligible
+)
+SELECT COUNT(*)::int AS eligible_count,COUNT(close_mins)::int AS close_count,COUNT(assign_mins)::int AS assign_count,COUNT(onsite_mins)::int AS onsite_count,
+ AVG(close_mins) AS avg_close, percentile_cont(0.5) WITHIN GROUP (ORDER BY close_mins) AS median_close,
+ AVG(assign_mins) AS avg_assign, AVG(onsite_mins) AS avg_onsite FROM timing`,[start,end]);
+  return result.rows[0]||{};
+}
 app.get("/reports/management", async (req, res) => {
   try {
     const nowParts = londonDateParts();
@@ -8797,7 +8826,7 @@ app.get("/reports/management", async (req, res) => {
 
     const selectedRange = buildReportRange(req.query.range ? req.query : { ...req.query, range: "this_month" });
 
-    const [thisWeek, lastWeek, thisMonth, lastMonth, selectedSummary, weeklyTrend, monthlyTrend, campaignRows, technicianRows, problemJobs, visualRows, cancelRows] = await Promise.all([
+    const [thisWeek, lastWeek, thisMonth, lastMonth, selectedSummary, weeklyTrend, monthlyTrend, campaignRows, technicianRows, problemJobs, visualRows, cancelRows, speedRows] = await Promise.all([
       managementPeriodSummary(thisWeekStart, addDays(today, 1)),
       managementPeriodSummary(lastWeekStart, thisWeekStart),
       managementPeriodSummary(thisMonthStart, addDays(today, 1)),
@@ -8809,7 +8838,8 @@ app.get("/reports/management", async (req, res) => {
       managementTechnicianRows(selectedRange.start, selectedRange.end),
       managementProblemJobs(selectedRange.start, selectedRange.end),
       reportsVisualBreakdown(selectedRange.start, selectedRange.end),
-      reportsVisualCancellations(selectedRange.start, selectedRange.end)
+      reportsVisualCancellations(selectedRange.start, selectedRange.end),
+      reportsPillarSpeed(selectedRange.start, selectedRange.end)
     ]);
 
     const selectedGross = Number(selectedSummary.gross_value || 0);
@@ -8819,6 +8849,9 @@ app.get("/reports/management", async (req, res) => {
     const bookedTotal = bookedCohort.reduce((total,r)=>total+reportsVisualNumber(r.value),0);
     const bookedCancelled = bookedCohort.filter(r=>["cancelled_before_arrival","cancelled_onsite","imported_cancelled"].includes(r.label)).reduce((total,r)=>total+reportsVisualNumber(r.value),0);
     const cancellationRate = bookedTotal ? (100*bookedCancelled/bookedTotal).toFixed(1)+"%" : "—";
+    const recallBookings = visualRows.filter(r=>r.kind==='category' && /recall/i.test(r.label)).reduce((sum,r)=>sum+reportsVisualNumber(r.value),0);
+    const speed = speedRows || {};
+    const speedHint = key => `${Number(speed[key]||0)} of ${Number(speed.eligible_count||0)} eligible jobs with valid timestamps`;
     const campaignBody = campaignRows.map(row => {
       const gross = Number(row.gross_value || 0);
       const materials = Number(row.materials_cost || 0);
@@ -8876,8 +8909,8 @@ app.get("/reports/management", async (req, res) => {
       <head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Management Performance Report</title><style>${sharedStyles()}${reportsVisualStyles()}</style></head>
       <body>
         ${nav(req)}
-        <h1>Management Performance Report</h1>
-        <div class="subtitle">Owner-level view of job volume, revenue, VAT, materials, cancellations, disputes and campaign performance.</div>
+        <h1>Business Performance</h1>
+        <div class="subtitle">Money, speed and quality — ${escapeHtml(selectedRange.label)}.</div>
 
         <div class="page-actions">
           <a class="action-button dark" href="/reports">Back to Reports</a>
@@ -8896,32 +8929,60 @@ app.get("/reports/management", async (req, res) => {
           </form>
         </div>
 
-        <div class="metric-grid">
-          ${managementMetricCard("Jobs booked", Number(selectedSummary.jobs_created || 0), selectedRange.label)}
-          ${managementMetricCard("Jobs closed", Number(selectedSummary.jobs_closed || 0), "closed within range")}
-          ${managementMetricCard("Cancelled", Number(selectedSummary.jobs_cancelled || 0), "includes imported cancellations")}
-          ${managementMetricCard("Cancelled booking rate", cancellationRate, `${bookedCancelled} of ${bookedTotal} bookings currently cancelled`)}
-          ${managementMetricCard("Refunds completed", reportsVisualMoney(selectedSummary.refund_completed_value), `${Number(selectedSummary.refund_completed_count || 0)} recorded completions within range`)}
-          ${managementMetricCard("New disputes", Number(selectedSummary.disputes_created || 0), `${Number(selectedSummary.open_disputes || 0)} currently open`)}
-          ${managementMetricCard("NET value", money(selectedSummary.net_value || 0), "before VAT")}
-          ${managementMetricCard("VAT value", money(selectedSummary.vat_value || 0), "20% UK VAT")}
-          ${managementMetricCard("Gross value", money(selectedGross), "inc VAT")}
-          ${managementMetricCard("After materials", money(selectedGross - selectedMaterials), "Gross less materials · not profit")}
-          ${managementMetricCard("Materials", money(selectedMaterials), "closed within range")}
-          ${managementMetricCard("Average job value", money(selectedSummary.average_job_value || 0), "gross · non-zero closed jobs")}
-          ${managementMetricCard("Awaiting money", Number(selectedSummary.awaiting_money_jobs || 0), "payment or balance outstanding within range")}
-        </div>
-
-        <div class="report-visual-banner">Financial reporting uses the existing portal date rules: booked jobs use creation date; financial values use recorded closure date. Historical Keys Portal commission and reporting dates are under reconciliation. Gross less materials is not net profit.</div>
-        <h2 class="report-visual-section">Performance — ${escapeHtml(selectedRange.label)}</h2>
-        <div class="report-visual-grid">
-          ${reportsVisualBars("Job categories", "Jobs booked in the selected period · largest categories first", reportsVisualTop(visualRows.filter(r=>r.kind==="category"),"label","value"))}
-          ${reportsVisualBars("Current status of booked jobs", "Latest portal status of jobs booked in the selected period", visualRows.filter(r=>r.kind==="status").sort((a,b)=>b.value-a.value).map(r=>({label:jobStatusLabel(r.label),value:r.value,color:r.label.includes("cancel")?"red":r.label==="imported_pending"?"amber":"blue"})))}
-          ${reportsVisualBars("Payment methods", "Closed jobs by recorded payment method · split payments counted once", visualRows.filter(r=>r.kind==="payment").sort((a,b)=>b.value-a.value).map(r=>({label:r.label,value:r.value,color:"blue"})))}
-          ${reportsVisualBars("Technician job value", "Gross value of closed jobs · leading technicians from report", reportsVisualTop(technicianRows,"technician_name","gross_value"),reportsVisualMoney)}
-          ${reportsVisualBars("Campaign job value", "Gross value of closed jobs · leading campaigns from report", reportsVisualTop(campaignRows,"campaign","gross_value"),reportsVisualMoney)}
-          ${reportsVisualBars("Technician workload", "Closed jobs · leading technicians from report", reportsVisualTop(technicianRows,"technician_name","jobs_closed"))}
-        </div>
+        <div class="report-visual-banner">Historical Keys Portal figures are under reconciliation. Job value is based on recorded closure dates and is not necessarily money received. Technician commissions are not yet confirmed.</div>
+        <nav class="pillar-nav" aria-label="Report sections"><a href="#money">Money</a><a href="#speed">Speed</a><a href="#quality">Quality</a><a href="#detail">Detailed reports</a></nav>
+        <section id="money" class="pillar money-pillar">
+          <h2 class="pillar-heading">Money</h2>
+          <div class="metric-grid">
+            ${managementMetricCard("Job value (ex VAT)", money(selectedSummary.net_value || 0), "recorded closures in range")}
+            ${managementMetricCard("Job value (inc VAT)", money(selectedGross), "recorded closures in range")}
+            ${managementMetricCard("Materials", money(selectedMaterials), "recorded cost on closures")}
+            ${managementMetricCard("Average job value", money(selectedSummary.average_job_value || 0), "gross · non-zero closed jobs")}
+            ${managementMetricCard("Awaiting money", Number(selectedSummary.awaiting_money_jobs || 0), "payment/balance outstanding in range")}
+            ${managementMetricCard("Refunds completed", reportsVisualMoney(selectedSummary.refund_completed_value), "recorded refund workflow")}
+          </div>
+          <div class="report-visual-grid">
+            ${reportsVisualTrend("Job value by month (inc VAT)","Last six calendar months · current month to date",monthlyTrend,"gross_value",reportsVisualMoney)}
+            ${reportsVisualBars("Technician job value", "Gross value of closed jobs · leading technicians", reportsVisualTop(technicianRows,"technician_name","gross_value"),reportsVisualMoney)}
+            ${reportsVisualBars("Campaign job value", "Gross value of closed jobs · leading campaigns", reportsVisualTop(campaignRows,"campaign","gross_value"),reportsVisualMoney)}
+            ${reportsVisualBars("Payment methods", "Closed jobs by recorded payment method · split payments counted once", visualRows.filter(r=>r.kind==="payment").sort((a,b)=>b.value-a.value).map(r=>({label:r.label,value:r.value,color:"blue"})))}
+          </div>
+          <p class="report-visual-note">Costs and job values are not a reconciled profit or cash-received figure. See detailed reporting below.</p>
+          <div class="page-actions"><a class="action-button dark" href="/reports/detail?type=awaiting">Current payment chasing queue</a></div>
+        </section>
+        <section id="speed" class="pillar speed-pillar">
+          <h2 class="pillar-heading">Speed</h2>
+          <div class="metric-grid">
+            ${managementMetricCard("Jobs booked", Number(selectedSummary.jobs_created || 0), "created in range")}
+            ${managementMetricCard("Jobs closed", Number(selectedSummary.jobs_closed || 0), "recorded closure in range")}
+            ${managementMetricCard("Average booking to assignment", reportsPillarDuration(speed.avg_assign, speed.assign_count), speedHint("assign_count"))}
+            ${managementMetricCard("Average booking to on site", reportsPillarDuration(speed.avg_onsite, speed.onsite_count), speedHint("onsite_count"))}
+            ${managementMetricCard("Average booking to closure", reportsPillarDuration(speed.avg_close, speed.close_count), speedHint("close_count"))}
+            ${managementMetricCard("Median booking to closure", reportsPillarDuration(speed.median_close, speed.close_count), speedHint("close_count"))}
+          </div>
+          <p class="report-visual-note">Timing uses non-imported closed jobs with valid timestamps, excluding scheduled appointments and recalls. A dash means fewer than five valid records; on-site time is the recorded arrival action, and closure is administrative, not necessarily work completion. WhatsApp closing-to-dispatcher processing time is not measured yet.</p>
+          <div class="report-visual-grid">
+            ${reportsVisualTrend("Jobs booked by month","Last six calendar months · current month to date",monthlyTrend,"jobs_created")}
+            ${reportsVisualTrend("Jobs closed by week","Last eight weeks · current week to date",weeklyTrend,"jobs_closed")}
+            ${reportsVisualBars("Technician workload", "Closed jobs · leading technicians", reportsVisualTop(technicianRows,"technician_name","jobs_closed"))}
+          </div>
+          <div class="page-actions"><a class="action-button dark" href="/call-wallboard">Live call answering performance</a><a class="action-button dark" href="/dispatcher-activity">Dispatcher activity</a><a class="action-button dark" href="/reports/calls.csv?range=custom&amp;from=${escapeHtml(selectedRange.fromValue)}&amp;to=${escapeHtml(selectedRange.toValue)}">Download calls for selected dates</a></div>
+        </section>
+        <section id="quality" class="pillar quality-pillar">
+          <h2 class="pillar-heading">Quality</h2>
+          <div class="metric-grid">
+            ${managementMetricCard("Cancelled", Number(selectedSummary.jobs_cancelled || 0), "includes imported cancellations")}
+            ${managementMetricCard("Cancelled booking rate", cancellationRate, `${bookedCancelled} of ${bookedTotal} bookings currently cancelled`)}
+            ${managementMetricCard("Recall bookings", recallBookings, "job category includes recall · not a repeat-work rate")}
+            ${managementMetricCard("New disputes", Number(selectedSummary.disputes_created || 0), `${Number(selectedSummary.open_disputes || 0)} currently open across all dates`)}
+            ${managementMetricCard("Completed refunds", reportsVisualMoney(selectedSummary.refund_completed_value), `${Number(selectedSummary.refund_completed_count || 0)} recorded completions`)}
+          </div>
+          <div class="report-visual-grid">
+            ${reportsVisualBars("Job categories", "Jobs booked in the selected period · largest categories first", reportsVisualTop(visualRows.filter(r=>r.kind==="category"),"label","value"))}
+            ${reportsVisualBars("Current status of booked jobs", "Latest portal status of jobs booked in the selected period", visualRows.filter(r=>r.kind==="status").sort((a,b)=>b.value-a.value).map(r=>({label:jobStatusLabel(r.label),value:r.value,color:r.label.includes("cancel")?"red":r.label==="imported_pending"?"amber":"blue"})))}
+            ${reportsVisualTrend("Cancellations by week","Last eight weeks · current week to date",weeklyTrend,"jobs_cancelled")}
+            ${reportsVisualTrend("Refunds completed by week","Recorded refund completions · last eight weeks",weeklyTrend,"refund_completed_count")}
+          </div>
         <h2 class="report-visual-section">Refunds and cancellations — ${escapeHtml(selectedRange.label)}</h2>
         <div class="metric-grid">
           ${managementMetricCard("Refund requests", Number(selectedSummary.refund_requests || 0), "requested within range")}
@@ -8951,14 +9012,8 @@ app.get("/reports/management", async (req, res) => {
           <a class="action-button dark" href="/reports/cancellations?from=${escapeHtml(selectedRange.fromValue)}&amp;to=${escapeHtml(selectedRange.toValue)}">View cancellation details</a>
           <a class="action-button dark" href="/reports/detail?type=refund_approval">View current refund approval queue</a>
         </div>
-        <h2 class="report-visual-section">Business trends</h2>
-        <div class="report-visual-grid">
-          ${reportsVisualTrend("Gross job value by month","Last six calendar months · current month to date",monthlyTrend,"gross_value",reportsVisualMoney)}
-          ${reportsVisualTrend("Jobs booked by month","Last six calendar months · current month to date",monthlyTrend,"jobs_created")}
-          ${reportsVisualTrend("Jobs closed by week","Last eight weeks · current week to date",weeklyTrend,"jobs_closed")}
-          ${reportsVisualTrend("Cancellations by week","Last eight weeks · current week to date",weeklyTrend,"jobs_cancelled")}
-          ${reportsVisualTrend("Refunds completed by week","Recorded refund completions · last eight weeks",weeklyTrend,"refund_completed_count")}
-        </div>
+        </section>
+        <h2 id="detail" class="report-visual-section">Detailed reports and period comparisons</h2>
         <div class="grid-2">
           <div class="panel"><h2>This week vs last week</h2><table><thead><tr><th>Metric</th><th>This week</th><th>Last week</th><th>Movement</th></tr></thead><tbody>
             ${managementComparisonRow("Jobs booked", thisWeek.jobs_created, lastWeek.jobs_created)}
@@ -9514,7 +9569,7 @@ app.get("/reports", async (req, res) => {
         <div class="subtitle">Clean management overview. Click any metric to see the underlying jobs, dates and technician names.</div>
 
         <div class="page-actions">
-          <a class="action-button" href="/reports/management?range=this_month">Performance dashboard &amp; date filters</a>
+          <a class="action-button" href="/reports/management?range=this_month">Money, Speed &amp; Quality dashboard</a>
           <a class="action-button" href="/reports/cancellations">Cancellation Report</a>
           <a class="action-button amber" href="/reports/jobs.csv?range=this_week">Download jobs CSV</a>
           <a class="action-button dark" href="/reports/invoices.csv">Invoices CSV</a>
