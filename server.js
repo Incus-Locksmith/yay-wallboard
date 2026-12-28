@@ -15370,7 +15370,15 @@ app.get('/tech-workspace/service-worker.js', (req, res) => {
           .catch(() => caches.match(request).then(hit => hit || caches.match('/tech-workspace')))
       );
     });
-  `);
+  
+    .tech-bottom-nav .tab{flex-direction:column;justify-content:center;min-height:54px;gap:3px}.tech-nav-icon{font-size:23px;line-height:1}.tech-alert-count{background:#c9342b;color:#fff;border-radius:20px;padding:2px 6px}
+    .tech-home-head{background:#192333;color:#fff;padding:19px;border-radius:16px;margin:12px 0}.tech-home-head h1{margin:0 0 6px;font-size:25px}.tech-home-head p{margin:0;color:#dbe3ec}.tech-home-metrics{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0}.tech-home-metrics .metric{padding:14px}.tech-home-metrics .value{font-size:25px}
+    .tech-quick-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin:15px 0}.tech-quick-actions a{display:flex;justify-content:center;align-items:center;text-align:center;padding:11px 8px;min-height:44px;border:1px solid #dfe5ee;border-radius:10px;background:#f8fafc;color:#26323a;font-weight:800;text-decoration:none}
+    .tech-more-card{display:block;color:#172033;background:white;border:1px solid #dfe5ee;padding:15px;border-radius:12px;text-decoration:none;margin:10px 0}.tech-more-card strong{display:block;font-size:16px}.tech-more-card span{display:block;font-size:13px;color:#64748b;margin-top:5px}
+    .tech-disclosure{background:#f8fafc;border:1px solid #dfe5ee;border-radius:12px;padding:12px;margin:12px 0}.tech-disclosure summary{cursor:pointer;font-weight:800;min-height:32px}.tech-stripe-form{display:grid;grid-template-columns:1fr 2fr auto;gap:8px;align-items:end}.tech-job-primary{margin-top:12px}.tech-job-primary .button{width:100%;min-height:46px}.tech-job-secondary{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:9px}
+    .tech-training-step{margin:13px 0;background:white;border:1px solid #dfe5ee;border-radius:12px;padding:15px}.tech-training-step summary{font-weight:800;cursor:pointer;min-height:27px}.tech-training-step ol{padding-left:22px;line-height:1.55}.tech-training-step li{margin:8px 0}
+    @media(max-width:760px){.tech-bottom-nav{position:fixed;left:0;right:0;bottom:0;margin:0;padding:6px 6px calc(7px + env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;background:white;border-top:1px solid #dfe5ee;z-index:15;box-shadow:0 -4px 20px #17203312}.tech-bottom-nav .tab{font-size:11px;padding:7px 2px;border:0;border-radius:9px;min-height:51px;background:#fff}.tech-bottom-nav .tab.active{color:#c9342b;background:#fff1f0}.wrap:has(.tech-bottom-nav){padding-bottom:calc(86px + env(safe-area-inset-bottom))}.tech-nav-icon{font-size:21px}.tech-stripe-form{grid-template-columns:1fr}.tech-home-head{padding:16px}.tech-bottom-nav .tab span{line-height:1.15}.tech-job-secondary .button{padding:11px 5px;text-align:center}.tech-home-metrics .metric .label{font-size:11px}.briefing{z-index:30}.brief-card{max-height:90vh;overflow-y:auto}body:has(.tech-bottom-nav) #installTechPwaButton{bottom:calc(78px + env(safe-area-inset-bottom))!important}}
+`);
 });
 
 function technicianPortalShell(title, bodyHtml) {
@@ -15663,22 +15671,12 @@ function technicianWhatsappOperationalNotice(job) {
   return "";
 }
 
-function technicianWorkspaceTabs(token, active, disputeCount = 0) {
-  const disputeLabel = disputeCount > 0 ? `Disputes (${disputeCount})` : "Disputes";
-  return `
-    <div class="tabs">
-      <a class="tab ${active === 'jobs' ? 'active' : ''}" href="/tech-workspace/${escapeHtml(token)}">Active jobs</a>
-      <a class="tab ${active === 'search' ? 'active' : ''}" href="/tech-workspace/${escapeHtml(token)}/search">Search Jobs<br><span style="font-size:11px;">Caută lucrări</span></a>
-      <a class="tab ${active === 'schedule' ? 'active' : ''}" href="/tech-workspace/${escapeHtml(token)}/schedule">Schedule<br><span style="font-size:11px;">Program</span></a>
-      <a class="tab ${active === 'disputes' ? 'active' : ''}" href="/tech-workspace/${escapeHtml(token)}/disputes">${escapeHtml(disputeLabel)}</a>
-      <a class="tab ${active === 'record' ? 'active' : ''}" href="/tech-workspace/${escapeHtml(token)}/work-record"><span>Your Work<br>Record</span><br><span style="font-size:11px;">Evidența ta</span></a>
-      <a class="tab ${active === 'summary' ? 'active' : ''}" href="/tech-workspace/${escapeHtml(token)}/summary">Income summary</a>
-      <a class="tab" href="/tech-checkin/${escapeHtml(token)}">Status check-in</a>
-      <a class="tab" href="/tech-workspace/${escapeHtml(token)}/logout">Lock dashboard</a>
-    </div>
-  `;
+function technicianWorkspaceTabs(token, active, disputeCount=0) {
+  const base="/tech-workspace/"+encodeURIComponent(token);
+  const items=[["jobs","Today","⌂",""],["schedule","Schedule","▦","/schedule"],["search","Search","⌕","/search"],["record","My work","▥","/work-record"],["more","More","⋯","/more"]];
+  const activeKey=["summary","record"].includes(active)?"record":["disputes","training","more"].includes(active)?"more":active;
+  return `<nav class="tabs tech-bottom-nav" aria-label="Technician workspace">${items.map(([id,label,icon,path])=>`<a class="tab ${activeKey===id?"active":""}" ${activeKey===id?'aria-current="page"':""} href="${escapeHtml(base+path)}"><span aria-hidden="true" class="tech-nav-icon">${icon}</span><span>${label}${id==="more"&&disputeCount?` <small class="tech-alert-count">${Number(disputeCount)}</small>`:""}</span></a>`).join("")}</nav>`;
 }
-
 
 async function ensureTechnicianWorkspaceSchema() {
   await pool.query(`ALTER TABLE technicians ADD COLUMN IF NOT EXISTS performance_run_start_date DATE;`);
@@ -16627,7 +16625,7 @@ app.get('/tech-workspace/:token/schedule', async (req, res) => {
           <div class="job-head">
             <div>
               <h2 style="margin:0;">Block out DUFFLES / PARTS</h2>
-              <div class="job-sub">Blochează două ore pentru ridicarea pieselor</div>
+              
             </div>
             <span class="pill job-assigned">2 hours / 2 ore</span>
           </div>
@@ -16667,7 +16665,7 @@ app.get('/tech-workspace/:token/schedule', async (req, res) => {
           <div class="job-head">
             <div>
               <h2 style="margin:0;">Unallocated / no time set</h2>
-              <div class="job-sub">Fără oră stabilită</div>
+              
             </div>
             <span class="pill job-assigned">${unscheduledJobs.length}</span>
           </div>
@@ -16763,6 +16761,38 @@ app.get('/tech-workspace/:token/search', async (req, res) => {
   }
 });
 
+async function techMorePage(req,res) {
+  try {
+    const token=req.params.token,tech=await getTechnicianByToken(token);
+    if(!tech)return res.status(404).send("Invalid technician link");
+    if(!isTechnicianWorkspaceLoggedIn(req,token))return res.send(technicianLoginPage(token,tech));
+    const base="/tech-workspace/"+encodeURIComponent(token);
+    const count=(await getOpenDisputesForTechnician(tech)).length;
+    const items=[["Training","Step-by-step guides for your working day",base+"/training"],["Disputes"+(count?` (${count})`:""),"Review complaints linked to your work",base+"/disputes"],["Income summary","View your recorded job values and payment information",base+"/summary"],["Status check-in","Update your availability","/tech-checkin/"+encodeURIComponent(token)],["Lock dashboard","Secure your workspace",base+"/logout"]];
+    res.send(technicianPortalShell("More",`<div class="topbar"><div class="brand"><span class="brand-badge">24H</span><span>${escapeHtml(tech.name)}</span></div></div><div class="wrap">${technicianWorkspaceTabs(token,"more",count)}<h1>More</h1>${items.map(([t,d,u])=>`<a class="tech-more-card" href="${escapeHtml(u)}"><strong>${escapeHtml(t)}</strong><span>${escapeHtml(d)}</span></a>`).join("")}</div>`));
+  }catch(e){console.error("Technician more page",e);res.status(500).send("Unable to load workspace.");}
+}
+async function techTrainingPage(req,res) {
+  try {
+    const token=req.params.token,tech=await getTechnicianByToken(token);
+    if(!tech)return res.status(404).send("Invalid technician link");
+    if(!isTechnicianWorkspaceLoggedIn(req,token))return res.send(technicianLoginPage(token,tech));
+    const guides=[
+      ["Attend a job",["Open Today or Schedule and check the job address, customer and office notes.","Call the customer if needed. Follow the agreed ETA.","When you arrive, tap Mark on site. Do not mark on site before you arrive."]],
+      ["Create an invoice",["From the job, choose Create invoice. Check the customer and job reference.","Enter the agreed work and charges. Check the VAT and total before issuing.","Do not create a duplicate invoice. If an invoice already exists, use its number and contact dispatch if it needs correcting."]],
+      ["Customer confirmation",["Enter the correct final job value and check the work summary with the customer.","If the customer has a working mobile, use SMS verification. Ask the customer to check the code and amount, then sign on your device.","The customer must sign for themselves. Confirmation is not proof of payment."]],
+      ["Customer phone unavailable",["If the customer's phone is flat, unavailable or has no signal, choose the alternative verification option.","Record why SMS cannot be used and physically check the customer's photo ID as prompted. Do not photograph the ID unless the office explicitly requires it.","Hand your device to the customer to review the amount and sign. If you cannot complete the identity check, contact dispatch."]],
+      ["Take payment",["Record only money actually received. If the customer uses two payment methods, enter both amounts.","Use the existing Stripe payment link if needed. Do not mark a payment received until it is confirmed.","Do not mark a job fully paid if a balance remains. Leave it for the office to follow up."]],
+      ["Submit a closing",["Confirm the final job value, materials, actual payment and invoice details.","Complete the customer confirmation when required. Check notes and evidence before submitting.","Use the WhatsApp closing output if the dispatch team still requires it. Do not submit a closing twice."]],
+      ["Job photos and documents",["Take the required photos of the completed work and relevant evidence.","Send documents and photos to the office in the agreed way so they can be filed.","Do not include unnecessary customer personal information."]],
+      ["Complaints and recalls",["Contact dispatch if a customer raises a complaint or requests a return visit.","Record the facts and follow office instructions. Do not promise or issue refunds yourself.","Review any dispute alert in More."]]
+    ];
+    res.send(technicianPortalShell("Training",`<div class="topbar"><div class="brand"><span class="brand-badge">24H</span><span>Training</span></div></div><div class="wrap">${technicianWorkspaceTabs(token,"training")}<h1>Quick guides</h1><p class="job-sub">Select a guide for instructions.</p>${guides.map(([title,steps])=>`<details class="tech-training-step"><summary>${escapeHtml(title)}</summary><ol>${steps.map(step=>`<li>${escapeHtml(step)}</li>`).join("")}</ol></details>`).join("")}</div>`));
+  }catch(e){console.error("Technician training page",e);res.status(500).send("Unable to load training.");}
+}
+app.get('/tech-workspace/:token/more',techMorePage);
+app.get('/tech-workspace/:token/training',techTrainingPage);
+
 app.get('/tech-workspace/:token', async (req, res) => {
   try {
     await ensureTechnicianWorkspaceSchema();
@@ -16778,7 +16808,7 @@ app.get('/tech-workspace/:token', async (req, res) => {
     // Match by this technician ID, and also by any duplicate technician record with the same name.
     // This protects us if a technician was added twice or a job was assigned to an older Ruben/Michele/etc record.
     const values = [tech.id, tech.name];
-    let where = `WHERE (j.assigned_technician_id = $1 OR j.assigned_technician_id IN (SELECT id FROM technicians WHERE LOWER(name) = LOWER($2))) AND COALESCE(j.status, 'open') NOT IN ('imported_pending', 'imported_cancelled', 'closed', 'invoiced_account', 'fully_paid', 'sent_to_pm', 'awaiting_balance', 'awaiting_payment', 'disputed', 'cancelled_by_client_before_arrival', 'cancelled_onsite')`;
+    let where = `WHERE (j.assigned_technician_id = $1 OR j.assigned_technician_id IN (SELECT id FROM technicians WHERE LOWER(name) = LOWER($2))) AND COALESCE(j.status, 'open') NOT IN ('imported_pending', 'imported_cancelled', 'closed', 'invoiced_account', 'fully_paid', 'sent_to_pm', 'awaiting_balance', 'awaiting_payment', 'disputed', 'cancelled_by_client_before_arrival', 'cancelled_before_arrival', 'cancelled_onsite', 'fully_paid_private')`;
     if (statusFilter) { values.push(statusFilter); where += ` AND j.status = $${values.length}`; }
     if (postcode) { values.push(`%${postcode}%`); where += ` AND COALESCE(j.postcode, '') ILIKE $${values.length}`; }
     if (phone) { values.push(`%${phone}%`); where += ` AND COALESCE(j.customer_phone, '') ILIKE $${values.length}`; }
@@ -16788,6 +16818,7 @@ app.get('/tech-workspace/:token', async (req, res) => {
       FROM jobs j
       ${where}
       ORDER BY
+        CASE WHEN j.onsite_at IS NOT NULL THEN 0 ELSE 1 END,
         CASE COALESCE(j.status, 'open')
           WHEN 'assigned' THEN 1
           WHEN 'open' THEN 2
@@ -16831,7 +16862,7 @@ app.get('/tech-workspace/:token', async (req, res) => {
       `<div class="brief-line green">When closing a job, enter <strong>only the payment actually taken</strong>. If any balance is still unpaid, leave it as <strong>Billing</strong> for the office to follow up.</div>`
     ].join('');
 
-    const jobCards = jobs.map(job => {
+    const jobCards = jobs.map((job,index) => {
       const techStripeLinks = stripeLinksByJob[String(job.id)] || [];
       const outstanding = stripeOutstandingAmount(job);
       const fallbackAmount = Number(job.quoted_price || job.starting_price || 0);
@@ -16841,6 +16872,7 @@ app.get('/tech-workspace/:token', async (req, res) => {
 
       return `
       <div class="job-card" id="job-${job.id}">
+        ${index===0 && !postcode && !phone && !statusFilter ? `<div class="job-sub" style="font-weight:800;margin-bottom:8px;">${job.onsite_at?"Current on-site job":"Assigned job"}</div>`:""}
         <div class="job-head">
           <div>
             <h2 class="job-title">${escapeHtml(job.postcode || job.job_number || 'Job')}</h2>
@@ -16853,14 +16885,15 @@ app.get('/tech-workspace/:token', async (req, res) => {
               ${job.dispatcher_notes ? `<strong>Office notes:</strong> ${escapeHtml(job.dispatcher_notes)}` : ''}
             </div>
           </div>
-          <span class="pill ${jobStatusClass(job.status)}">${escapeHtml(jobStatusLabel(job.status))}</span>
+          <span class="pill ${job.onsite_at?"job-assigned":jobStatusClass(job.status)}">${job.onsite_at?"On site":escapeHtml(jobStatusLabel(job.status))}</span>
         </div>
 
-        <div style="margin-top:14px; padding:12px; border-radius:14px; background:#f8fafc; border:1px solid #dbe3ec;">
-          <strong>Stripe payment link</strong>
+        <div class="tech-quick-actions">${job.customer_phone?`<a href="tel:${escapeHtml(job.customer_phone)}">Call customer</a>`:""}${techJobAddress(job)?`<a href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(techJobAddress(job))}" target="_blank" rel="noopener noreferrer">Directions</a>`:""}</div>
+        <details class="tech-disclosure" ${techStripeLinks.length?"open":""}>
+          <summary>Stripe payment links ${techStripeLinks.length?`(${techStripeLinks.length})`:""}</summary>
           <p class="job-sub" style="margin:5px 0 10px;">Create a secure Stripe link for this job and send it to the customer by SMS.</p>
           ${renderStripeConfigNotice()}
-          <form method="POST" action="/tech-workspace/${escapeHtml(token)}/job/${job.id}/stripe-payment-links" style="display:grid; grid-template-columns:minmax(110px,160px) 1fr auto; gap:8px; align-items:end;">
+          <form method="POST" action="/tech-workspace/${escapeHtml(token)}/job/${job.id}/stripe-payment-links" class="tech-stripe-form">
             <div>
               <label>Amount</label>
               <input name="amount" inputmode="decimal" placeholder="£" value="${techStripeDefaultAmount !== null ? Number(techStripeDefaultAmount).toFixed(2) : ''}" required>
@@ -16872,14 +16905,14 @@ app.get('/tech-workspace/:token', async (req, res) => {
             <button class="button dark" type="submit" ${stripeConfigured() ? "" : "disabled"}>Create payment link</button>
           </form>
           ${renderTechnicianStripeLinks(techStripeLinks, token, job.id)}
-        </div>
+        </details>
 
-        <div class="actions" style="margin-top:14px;">
-          <form method="POST" action="/tech-workspace/${escapeHtml(token)}/job/${job.id}/onsite">
-            <button class="button red" type="submit">On site</button>
-          </form>
-          <a class="button green" href="/tech-workspace/${escapeHtml(token)}/job/${job.id}/invoice/new">Create invoice</a>
-          <a class="button red" href="/tech-workspace/${escapeHtml(token)}/job/${job.id}/close">Close job</a>
+        <div class="tech-job-primary">
+          ${job.onsite_at ? `<a class="button green" href="/tech-workspace/${escapeHtml(token)}/job/${job.id}/close">Complete job &amp; submit closing</a>` : `<form method="POST" action="/tech-workspace/${escapeHtml(token)}/job/${job.id}/onsite"><button class="button green" type="submit">Mark on site</button></form>`}
+        </div>
+        <div class="tech-job-secondary">
+          <a class="button dark" href="/tech-workspace/${escapeHtml(token)}/job/${job.id}/invoice/new">Create invoice</a>
+          ${job.onsite_at ? "" : `<a class="button dark" href="/tech-workspace/${escapeHtml(token)}/job/${job.id}/close">Close job</a>`}
         </div>
       </div>
     `;
@@ -16902,13 +16935,16 @@ app.get('/tech-workspace/:token', async (req, res) => {
       <div class="wrap">
         ${technicianWorkspaceTabs(token, 'jobs', openDisputes.length)}
         ${disputeNotice}
-        <h1>Your active jobs</h1>
-        <form class="toolbar" method="GET" action="/tech-workspace/${escapeHtml(token)}">
+        <div class="tech-home-head"><h1>${greeting}, ${escapeHtml(tech.name)}</h1><p>${escapeHtml(formatDate(today))}</p></div>
+        <div class="tech-home-metrics"><div class="metric"><div class="label">Active jobs shown</div><div class="value">${jobs.length}</div></div><div class="metric"><div class="label">On site</div><div class="value">${jobs.filter(j=>j.onsite_at).length}</div></div></div>
+        <a class="tech-more-card" href="/tech-workspace/${escapeHtml(token)}/work-record"><strong>My work and target progress</strong><span>View your own job record and 30-day figures</span></a>
+        <h2>Active jobs</h2>
+        <details class="tech-disclosure" ${statusFilter||postcode||phone?"open":""}><summary>Filter jobs</summary><form class="toolbar" method="GET" action="/tech-workspace/${escapeHtml(token)}">
           <input name="postcode" value="${escapeHtml(postcode)}" placeholder="Active job postcode">
           <input name="phone" value="${escapeHtml(phone)}" placeholder="Phone">
           <select name="status"><option value="">All statuses</option>${jobStatusOptions(statusFilter)}</select>
           <button class="button dark" type="submit">Filter</button>
-        </form>
+        </form></details>
         ${jobCards || `<div class="empty"><strong>No active jobs assigned to ${escapeHtml(tech.name)}.</strong><br><br>If you have just assigned a job, check the Client order edit page and make sure the technician dropdown is set to ${escapeHtml(tech.name)} and the status is not Closed or Invoice sent to Acc Dept.</div>`}
       </div>
     `;
@@ -17017,84 +17053,79 @@ app.get('/tech-workspace/:token/work-record', async (req, res) => {
     const body = `
       <div class="topbar">
         <div class="brand"><span class="brand-badge">24H</span><span>${escapeHtml(tech.name)}</span></div>
-        <div class="live">● Work record / Evidență</div>
+        <div class="live">● Work record</div>
       </div>
 
       <div class="wrap">
         ${technicianWorkspaceTabs(token, 'record', openDisputeCount)}
 
-        <h1>Your Work Record</h1>
-        <div class="job-sub" style="margin-bottom:18px;">Evidența ta de lucru</div>
+        <h1>My work</h1><div class="tech-quick-actions"><a href="/tech-workspace/${escapeHtml(token)}/summary">Income summary</a><a href="/tech-workspace/${escapeHtml(token)}/disputes">My disputes</a></div>
+        
 
         <div class="panel" style="border-left:6px solid #16a34a;">
           ${performance.configured ? `
           <div class="job-head">
             <div>
-              <h2 style="margin:0;">Your Current 30-Day Streak<br><span class="job-sub">Perioada ta actuală de 30 de zile consecutive</span></h2>
+              <h2 style="margin:0;">Your Current 30-Day Streak</h2>
               <div class="job-sub" style="margin-top:7px;line-height:1.6;">
                 <strong>Started:</strong> ${escapeHtml(formatDate(performance.startValue))}
                 &nbsp;·&nbsp; <strong>Day ${performance.dayOfStreak} of 30</strong>
                 &nbsp;·&nbsp; <strong>${performance.daysRemaining} day${performance.daysRemaining === 1 ? '' : 's'} remaining</strong>
-                <br>
-                <span class="job-sub">
-                  <strong>Început:</strong> ${escapeHtml(formatDate(performance.startValue))}
-                  &nbsp;·&nbsp; <strong>Ziua ${performance.dayOfStreak} din 30</strong>
-                  &nbsp;·&nbsp; <strong>${performance.daysRemaining} ${performance.daysRemaining === 1 ? 'zi rămasă' : 'zile rămase'}</strong>
-                </span>
+                
                 <br>
                 <strong>30-day finish:</strong> ${escapeHtml(formatDate(performance.streakEnd))}
-                <br><span class="job-sub"><strong>Finalul celor 30 de zile:</strong> ${escapeHtml(formatDate(performance.streakEnd))}</span>
+                
                 <div style="margin-top:8px;padding:8px 10px;background:#f8fafc;border-radius:9px;border:1px solid #dbe3ec;">
                   <strong>This is not a calendar month.</strong> It is 30 consecutive days from your individual start date.
-                  <br><span class="job-sub"><strong>Nu este o lună calendaristică.</strong> Sunt 30 de zile consecutive de la data ta individuală de început.</span>
+                  
                 </div>
                 <div style="margin-top:7px;">
-                  At £10,000 your percentage changes from 30% to 20%.
-                  <br><span class="job-sub">La £10.000, procentul tău se schimbă de la 30% la 20%.</span>
+                  Your commission rate is subject to confirmation by the office.
+                  
                 </div>
               </div>
             </div>
-            <span class="pill ${performance.income >= 10000 ? 'job-closed' : 'job-assigned'}">${performance.income >= 10000 ? '£10k reached / £10k atins' : 'In progress / În desfășurare'}</span>
+            <span class="pill ${performance.income >= 10000 ? 'job-closed' : 'job-assigned'}">${performance.income >= 10000 ? '£10k reached' : 'In progress'}</span>
           </div>
 
           <div class="summary-grid" style="margin-top:14px;">
-            <div class="metric"><div class="label">Running total to today<br><span class="job-sub">Total acumulat până astăzi</span></div><div class="value">${money(performance.income)}</div></div>
-            <div class="metric"><div class="label">Avg £ per job<br><span class="job-sub">Media £ per lucrare</span></div><div class="value">${money(performance.avgPerJob)}</div></div>
-            <div class="metric"><div class="label">Forecast jobs to £10,000<br><span class="job-sub">Lucrări estimate până la £10.000</span></div><div class="value">${performance.forecastJobs === null ? '—' : performance.forecastJobs}</div></div>
-            <div class="metric"><div class="label">Streak progress<br><span class="job-sub">Progresul perioadei consecutive</span></div><div class="value">${performance.dayOfStreak}/30</div></div>
-            <div class="metric"><div class="label">Total materials used<br><span class="job-sub">Total materiale folosite</span></div><div class="value">${money(performance.materials)}</div></div>
+            <div class="metric"><div class="label">Running total to today</div><div class="value">${money(performance.income)}</div></div>
+            <div class="metric"><div class="label">Avg £ per job</div><div class="value">${money(performance.avgPerJob)}</div></div>
+            <div class="metric"><div class="label">Forecast jobs to £10,000</div><div class="value">${performance.forecastJobs === null ? '—' : performance.forecastJobs}</div></div>
+            <div class="metric"><div class="label">Streak progress</div><div class="value">${performance.dayOfStreak}/30</div></div>
+            <div class="metric"><div class="label">Total materials used</div><div class="value">${money(performance.materials)}</div></div>
           </div>
 
           <table style="margin-top:14px;">
             <tbody>
-              <tr><td>Number of closed jobs<br><span class="job-sub">Număr lucrări închise</span></td><td>${techPerformanceLink(token, 'closed', 'Closed jobs', performance.closedJobs.length)}</td></tr>
-              <tr><td>Number of cancelled jobs<br><span class="job-sub">Număr lucrări anulate</span></td><td>${techPerformanceLink(token, 'cancelled', 'Cancelled jobs', performance.cancelledJobs.length)}</td></tr>
-              <tr><td>Number of jobs on hold<br><span class="job-sub">Număr lucrări în așteptare</span></td><td>${techPerformanceLink(token, 'hold', 'Jobs on hold', performance.holdJobs.length)}</td></tr>
-              <tr><td>Number of jobs cancelled onsite<br><span class="job-sub">Lucrări anulate la locație</span></td><td>${techPerformanceLink(token, 'cancelled_onsite', 'Cancelled onsite', performance.onsiteCancels.length)}</td></tr>
-              <tr><td>Number of jobs disputed (including resolved)<br><span class="job-sub">Lucrări contestate (inclusiv rezolvate)</span></td><td>${techPerformanceLink(token, 'disputed', 'Disputed', performance.disputes.length)}</td></tr>
-              <tr><td>Number of disputed jobs that led to a refund<br><span class="job-sub">Lucrări contestate care au dus la rambursare</span></td><td>${techPerformanceLink(token, 'refund', 'Refunds', performance.refundedDisputes.length)}</td></tr>
-              <tr><td>Number of jobs with a chargeback<br><span class="job-sub">Lucrări cu chargeback</span></td><td>${techPerformanceLink(token, 'chargeback', 'Chargebacks', performance.chargebacks.length)}</td></tr>
-              <tr><td>Number of recalls from your jobs<br><span class="job-sub">Reveniri / recall din lucrările tale</span></td><td>${techPerformanceLink(token, 'recall', 'Recalls', performance.recalls.length)}</td></tr>
+              <tr><td>Number of closed jobs</td><td>${techPerformanceLink(token, 'closed', 'Closed jobs', performance.closedJobs.length)}</td></tr>
+              <tr><td>Number of cancelled jobs</td><td>${techPerformanceLink(token, 'cancelled', 'Cancelled jobs', performance.cancelledJobs.length)}</td></tr>
+              <tr><td>Number of jobs on hold</td><td>${techPerformanceLink(token, 'hold', 'Jobs on hold', performance.holdJobs.length)}</td></tr>
+              <tr><td>Number of jobs cancelled onsite</td><td>${techPerformanceLink(token, 'cancelled_onsite', 'Cancelled onsite', performance.onsiteCancels.length)}</td></tr>
+              <tr><td>Number of jobs disputed (including resolved)</td><td>${techPerformanceLink(token, 'disputed', 'Disputed', performance.disputes.length)}</td></tr>
+              <tr><td>Number of disputed jobs that led to a refund</td><td>${techPerformanceLink(token, 'refund', 'Refunds', performance.refundedDisputes.length)}</td></tr>
+              <tr><td>Number of jobs with a chargeback</td><td>${techPerformanceLink(token, 'chargeback', 'Chargebacks', performance.chargebacks.length)}</td></tr>
+              <tr><td>Number of recalls from your jobs</td><td>${techPerformanceLink(token, 'recall', 'Recalls', performance.recalls.length)}</td></tr>
             </tbody>
           </table>
 
           ` : `
             <div class="job-head">
               <div>
-                <h2 style="margin:0;">30-Day £10,000 Streak<br><span class="job-sub">Perioadă consecutivă de 30 de zile pentru £10.000</span></h2>
+                <h2 style="margin:0;">30-Day £10,000 Streak</h2>
                 <div class="job-sub" style="margin-top:8px;line-height:1.6;">
                   <strong>30-day start date not set.</strong> The office must enter the technician's actual streak start date before these figures can be calculated.
-                  <br><span class="job-sub"><strong>Data de început pentru cele 30 de zile nu este setată.</strong> Biroul trebuie să introducă data reală de început înainte ca aceste cifre să poată fi calculate.</span>
+                  
                 </div>
               </div>
-              <span class="pill job-assigned">Start date required / Data necesară</span>
+              <span class="pill job-assigned">Start date required</span>
             </div>
           `}
         </div>
 
         <div class="panel">
           <h2>Week-to-week closings</h2>
-          <div class="job-sub">Închideri săptămână de săptămână</div>
+          
           <p class="job-sub">Last 8 Monday–Sunday weeks. Weekly payroll does not reset the 30-day £10,000 period.</p>
           <table>
             <thead>
@@ -17172,7 +17203,7 @@ app.get('/tech-workspace/:token/work-record/week', async (req, res) => {
         ${technicianWorkspaceTabs(token, 'record', (await getOpenDisputesForTechnician(tech)).length)}
         <a class="button dark" href="/tech-workspace/${escapeHtml(token)}/work-record">Back to Work Record</a>
         <h1>${escapeHtml(formatDate(start))} – ${escapeHtml(formatDate(end))}</h1>
-        <div class="job-sub">Weekly closing detail / Detalii închideri săptămânale</div>
+        <div class="job-sub">Weekly closing detail</div>
         <div class="panel">
           <table>
             <thead><tr><th>Job</th><th>Postcode</th><th>Status</th><th>Income</th><th>Materials</th><th>Closed/Updated</th></tr></thead>
@@ -18258,6 +18289,101 @@ app.get('/tech-workspace/:token/job/:id/close', async (req, res) => {
   }
 });
 
+function techFallbackCheckPage(token, jobId, draftToken, finalValue) {
+      const fallbackHtml = `
+        <div class="topbar">
+          <div class="brand"><span class="brand-badge">24H</span><span>Fallback verification</span></div>
+          <span class="pill">Technician step</span>
+        </div>
+
+        <div class="wrap">
+          <div class="card" style="max-width:760px;margin:0 auto;">
+            <h1>Customer phone unavailable</h1>
+            <p><strong>This is the fallback route.</strong> Use it only when the customer cannot receive or access the SMS code.</p>
+
+            <div style="padding:14px;border-radius:14px;background:#fff7ed;border:1px solid #fed7aa;margin:16px 0;">
+              <strong>Final amount: ${money(finalValue)}</strong><br>
+              <span class="job-sub">The amount is now locked for this confirmation.</span>
+            </div>
+
+            <form method="POST" action="/tech-workspace/${escapeHtml(token)}/job/${jobId}/close/customer-confirmation/fallback">
+              <input type="hidden" name="close_draft_token" value="${escapeHtml(draftToken)}">
+
+              <div class="field-grid">
+                <div>
+                  <label>Why SMS cannot be used</label>
+                  <select name="verification_reason" required>
+                    <option value="">Select reason</option>
+                    <option>Customer does not have phone with them</option>
+                    <option>Customer phone battery flat</option>
+                    <option>No mobile signal / SMS unavailable</option>
+                    <option>Customer cannot access SMS</option>
+                    <option>Other</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label>ID checked</label>
+                  <select name="id_type" required>
+                    <option value="">Select ID type</option>
+                    <option>Driving Licence</option>
+                    <option>Passport</option>
+                    <option>National identity card</option>
+                    <option>Other photo ID</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label>Last 4 characters of ID</label>
+                  <input name="id_last4" maxlength="4" minlength="2" placeholder="e.g. 1234" required autocomplete="off">
+                </div>
+
+                <div class="full">
+                  <label style="display:flex;gap:10px;align-items:flex-start;font-weight:800;">
+                    <input type="checkbox" name="id_visually_checked" value="true" required style="width:22px;height:22px;margin-top:1px;">
+                    <span>I confirm I have physically seen the customer's photo ID and the person presenting it matches the customer in front of me.</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="actions" style="margin-top:18px;">
+                <button class="button red" type="submit">Continue — hand phone to customer</button>
+                <a class="button dark" href="/tech-workspace/${escapeHtml(token)}/job/${jobId}/close">Cancel</a>
+              </div>
+            </form>
+          </div>
+        </div>
+      `;
+      return technicianPortalShell('Fallback verification', fallbackHtml);
+}
+
+function techSwitchFallbackForm(token, jobId, draftToken) {
+  return `<form method="POST" action="/tech-workspace/${escapeHtml(token)}/job/${jobId}/close/customer-confirmation/switch-fallback" style="margin-top:20px;border-top:1px solid #e5e7eb;padding-top:16px;">
+  <input type="hidden" name="close_draft_token" value="${escapeHtml(draftToken)}">
+  <button type="submit" class="button dark">Customer cannot access SMS — use alternative verification</button>
+  <p class="job-sub">For the technician: a visual photo ID check is required; the customer must still sign.</p></form>`;
+}
+
+app.post('/tech-workspace/:token/job/:id/close/customer-confirmation/switch-fallback', async (req, res) => {
+  try {
+    await ensureTechnicianWorkspaceSchema();
+    const token = req.params.token;
+    const jobId = Number(req.params.id);
+    const tech = await getTechnicianByToken(token);
+    if (!tech) return res.status(404).send('Invalid technician link');
+    if (!isTechnicianWorkspaceLoggedIn(req, token)) return res.redirect('/tech-workspace/' + encodeURIComponent(token));
+    const draft = readTechCloseDraftToken(req.body.close_draft_token);
+    if (!draft || Number(draft.jobId) !== jobId || Number(draft.techId) !== Number(tech.id) || draft.verification_route !== 'sms') return res.status(400).send('Confirmation expired or invalid. Return to the job to start again.');
+    const job = (await pool.query('SELECT id FROM jobs WHERE id=$1 AND (assigned_technician_id=$2 OR assigned_technician_id IN (SELECT id FROM technicians WHERE LOWER(name)=LOWER($3)))', [jobId,tech.id,tech.name])).rows[0];
+    if (!job) return res.status(403).send('This job is not assigned to your technician account.');
+    const next = techCloseDraftToken({...draft, verification_route:'fallback'});
+    return res.send(techFallbackCheckPage(token,jobId,next,draft.final_value));
+  } catch (error) {
+    console.error('Switch confirmation route error:', error);
+    return res.status(500).send('Could not switch verification route. Please contact the office.');
+  }
+});
+
 app.post('/tech-workspace/:token/job/:id/close/customer-confirmation', async (req, res) => {
   try {
     await ensureTechnicianWorkspaceSchema();
@@ -18355,76 +18481,12 @@ app.post('/tech-workspace/:token/job/:id/close/customer-confirmation', async (re
     const draftToken = techCloseDraftToken(draft);
 
     if (verificationRoute === 'fallback') {
-      const fallbackHtml = `
-        <div class="topbar">
-          <div class="brand"><span class="brand-badge">24H</span><span>Fallback verification</span></div>
-          <span class="pill">Technician step</span>
-        </div>
-
-        <div class="wrap">
-          <div class="card" style="max-width:760px;margin:0 auto;">
-            <h1>Customer phone unavailable</h1>
-            <p><strong>This is the fallback route.</strong> Use it only when the customer cannot receive or access the SMS code.</p>
-
-            <div style="padding:14px;border-radius:14px;background:#fff7ed;border:1px solid #fed7aa;margin:16px 0;">
-              <strong>Final amount: ${money(finalValue)}</strong><br>
-              <span class="job-sub">The amount is now locked for this confirmation.</span>
-            </div>
-
-            <form method="POST" action="/tech-workspace/${escapeHtml(token)}/job/${jobId}/close/customer-confirmation/fallback">
-              <input type="hidden" name="close_draft_token" value="${escapeHtml(draftToken)}">
-
-              <div class="field-grid">
-                <div>
-                  <label>Why SMS cannot be used</label>
-                  <select name="verification_reason" required>
-                    <option value="">Select reason</option>
-                    <option>Customer does not have phone with them</option>
-                    <option>Customer phone battery flat</option>
-                    <option>No mobile signal / SMS unavailable</option>
-                    <option>Customer cannot access SMS</option>
-                    <option>Other</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label>ID checked</label>
-                  <select name="id_type" required>
-                    <option value="">Select ID type</option>
-                    <option>Driving Licence</option>
-                    <option>Passport</option>
-                    <option>National identity card</option>
-                    <option>Other photo ID</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label>Last 4 characters of ID</label>
-                  <input name="id_last4" maxlength="4" minlength="2" placeholder="e.g. 1234" required autocomplete="off">
-                </div>
-
-                <div class="full">
-                  <label style="display:flex;gap:10px;align-items:flex-start;font-weight:800;">
-                    <input type="checkbox" name="id_visually_checked" value="true" required style="width:22px;height:22px;margin-top:1px;">
-                    <span>I confirm I have physically seen the customer's photo ID and the person presenting it matches the customer in front of me.</span>
-                  </label>
-                </div>
-              </div>
-
-              <div class="actions" style="margin-top:18px;">
-                <button class="button red" type="submit">Continue — hand phone to customer</button>
-                <a class="button dark" href="/tech-workspace/${escapeHtml(token)}/job/${jobId}/close">Cancel</a>
-              </div>
-            </form>
-          </div>
-        </div>
-      `;
-      return res.send(technicianPortalShell('Fallback verification', fallbackHtml));
+      return res.send(techFallbackCheckPage(token, jobId, draftToken, finalValue));
     }
 
     const customerPhone = cleanSmsNumber(job.customer_phone);
     if (!customerPhone) {
-      return res.status(400).send('A customer mobile number is required for SMS verification. Please go back and choose the fallback route, or ask the office to correct the customer mobile number.');
+      return res.status(400).send(technicianPortalShell('SMS unavailable', `<div class="wrap"><div class="card"><h1>SMS unavailable</h1><p>Final amount: ${money(finalValue)}. The amount is locked. Use alternative verification, or contact the office to correct the number.</p>${techSwitchFallbackForm(token, jobId, draftToken)}</div></div>`));
     }
 
     const verificationCode = makeCustomerConfirmationCode();
@@ -18457,7 +18519,7 @@ app.post('/tech-workspace/:token/job/:id/close/customer-confirmation', async (re
       );
     } catch (smsError) {
       console.error('Customer confirmation SMS error:', smsError);
-      return res.status(500).send('The customer verification code could not be sent. Please go back and use the fallback route if the customer cannot receive SMS.');
+      return res.status(503).send(technicianPortalShell('SMS unavailable', `<div class="wrap"><div class="card"><h1>SMS unavailable</h1><p>Final amount: ${money(finalValue)}. The amount is locked. Use alternative verification, or contact the office to correct the number.</p>${techSwitchFallbackForm(token, jobId, draftToken)}</div></div>`));
     }
 
     const agreementText =
@@ -18479,6 +18541,8 @@ app.post('/tech-workspace/:token/job/:id/close/customer-confirmation', async (re
           <p class="job-sub">Please check the details below before signing.</p>
 
           <div style="padding:16px;border:2px solid #111827;border-radius:16px;margin:18px 0;background:#fff;">
+            <div class="job-sub">Invoice / charge preview · ${escapeHtml(job.job_number || jobNumber(job.id))}</div>
+            ${draft.closing_invoice_number ? `<div class="job-sub">Invoice: ${escapeHtml(draft.closing_invoice_number)}</div>` : ""}
             <div class="job-sub">Work</div>
             <div style="font-size:18px;font-weight:800;">${escapeHtml(job.job_type || 'Locksmith services')}</div>
             <div class="job-sub" style="margin-top:6px;">${escapeHtml(techJobAddress(job) || '')}</div>
@@ -18525,6 +18589,7 @@ app.post('/tech-workspace/:token/job/:id/close/customer-confirmation', async (re
               <button class="button red" type="submit" style="width:100%;justify-content:center;font-size:17px;">Confirm and complete job</button>
             </div>
           </form>
+          ${techSwitchFallbackForm(token, jobId, draftToken)}
         </div>
       </div>
 
@@ -18675,6 +18740,8 @@ app.post('/tech-workspace/:token/job/:id/close/customer-confirmation/fallback', 
           <p class="job-sub">SMS verification is unavailable. Your signature will be recorded together with the technician's visual ID check.</p>
 
           <div style="padding:16px;border:2px solid #111827;border-radius:16px;margin:18px 0;background:#fff;">
+            <div class="job-sub">Invoice / charge preview · ${escapeHtml(job.job_number || jobNumber(job.id))}</div>
+            ${draft.closing_invoice_number ? `<div class="job-sub">Invoice: ${escapeHtml(draft.closing_invoice_number)}</div>` : ""}
             <div class="job-sub">Work</div>
             <div style="font-size:18px;font-weight:800;">${escapeHtml(job.job_type || 'Locksmith services')}</div>
             <div class="job-sub" style="margin-top:6px;">${escapeHtml(techJobAddress(job) || '')}</div>
