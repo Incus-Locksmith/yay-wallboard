@@ -3063,6 +3063,8 @@ async function initDb() {
   await pool.query(`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS linked_job_id INTEGER;`);
   await pool.query(`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS invoice_source TEXT;`);
   await pool.query(`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS restricted_layout BOOLEAN NOT NULL DEFAULT FALSE;`);
+  // New invoices use the approved Locksmiths layout; older records retain their original template.
+  await pool.query(`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS locksmiths_layout_v2 BOOLEAN NOT NULL DEFAULT FALSE;`);
   await pool.query(`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS restricted_approved_by TEXT;`);
   await pool.query(`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS restricted_approved_at TIMESTAMP;`);
   await pool.query(`CREATE INDEX IF NOT EXISTS invoices_linked_job_idx ON invoices (linked_job_id);`);
@@ -6439,38 +6441,6 @@ app.post("/invoices/:id/delete", async (req, res) => {
 });
 
 
-function restrictedInvoiceFields(req, invoice = {}) {
-  if (currentUserRole(req) !== "admin") return "";
-  return `<div class="panel" style="border:1px solid #d97706;">
-    <h2>Invoice layout</h2>
-    <label>Template</label>
-    <select name="restricted_layout" id="restrictedInvoiceLayout">
-      <option value="false" ${invoice.restricted_layout ? "" : "selected"}>Standard invoice</option>
-      <option value="true" ${invoice.restricted_layout ? "selected" : ""}>24H Locksmiths – Restricted Invoice (Admin only)</option>
-    </select>
-    <div id="restrictedInvoiceConfirm" style="margin-top:12px;display:none">
-      <p>Alternative BACS details: sort code 23-11-85, account ending 6611. Use only after independent verification and permission. Select 24H Locksmiths Ltd and Bank transfer in Invoice Details.</p>
-      <label style="display:flex;align-items:center;gap:10px;"><input type="checkbox" name="restricted_confirm" value="true" style="width:20px;height:20px;"> I confirm the alternative bank details are verified and authorised for this invoice.</label>
-    </div>
-    <script>
-      (function(){
-        const select = document.getElementById("restrictedInvoiceLayout");
-        const confirmBox = document.getElementById("restrictedInvoiceConfirm");
-        function sync(){const restricted=select.value==="true";confirmBox.style.display=restricted?"block":"none";confirmBox.querySelector("input").required=restricted;}
-        select.addEventListener("change",sync);sync();
-      })();
-    </script>
-  </div>`;
-}
-
-function restrictedInvoiceRequestError(req, companyKey, paymentMethod) {
-  if (req.body.restricted_layout !== "true") return "";
-  if (currentUserRole(req) !== "admin") return "Admin permission is required for the restricted invoice.";
-  if (companyKey !== "locksmiths" || paymentMethod !== "Bank transfer") return "The restricted invoice requires 24H Locksmiths Ltd and Bank transfer.";
-  if (req.body.restricted_confirm !== "true") return "Confirm the alternative bank details and permission before using this template.";
-  return "";
-}
-
 app.get("/invoices/new", async (req, res) => {
   try {
     const today = new Date().toLocaleDateString("en-GB", {
@@ -6608,7 +6578,6 @@ app.get("/invoices/new", async (req, res) => {
         </div>
 
         <form method="POST" action="/invoices/create">
-          ${restrictedInvoiceFields(req)}
           <div class="panel">
             <h2>Invoice Details</h2>
             <div class="grid-3">
@@ -6725,9 +6694,8 @@ app.post("/invoices/create", async (req, res) => {
     const companyKey = req.body.company_key;
     const paymentMethod = req.body.payment_method;
     const dispatcherName = currentAgentName(req);
-    const restrictedError = restrictedInvoiceRequestError(req, companyKey, paymentMethod);
-    if (restrictedError) return res.status(403).send(escapeHtml(restrictedError));
-    const restricted = req.body.restricted_layout === "true";
+    // The former restricted template is now the standard for new Locksmiths invoices.
+    const restricted = false;
 
 
     if (!companies[companyKey]) return res.status(400).send("Invalid company selected.");
@@ -6777,9 +6745,9 @@ app.post("/invoices/create", async (req, res) => {
         stage_updated_by, stage_updated_at, customer_name, customer_address,
         customer_postcode, site_same_as_invoice, site_address, site_postcode,
         customer_email, invoice_date, locksmith_name, paid_status, line_items,
-        subtotal, vat_amount, total, notes, restricted_layout, restricted_approved_by, restricted_approved_at, updated_at
+        subtotal, vat_amount, total, notes, restricted_layout, restricted_approved_by, restricted_approved_at, updated_at, locksmiths_layout_v2
       )
-      VALUES ($1, $2, $3, $4, $5, $6, NOW(), $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, CASE WHEN $22::boolean THEN NOW() ELSE NULL END, NOW())
+      VALUES ($1, $2, $3, $4, $5, $6, NOW(), $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, CASE WHEN $22::boolean THEN NOW() ELSE NULL END, NOW(), ($2 = 'locksmiths'))
       RETURNING id
     `, [
       req.body.invoice_number,
@@ -6926,7 +6894,6 @@ app.get("/invoices/:id/edit", async (req, res) => {
         </div>
 
         <form method="POST" action="/invoices/${invoice.id}/edit">
-          ${restrictedInvoiceFields(req, invoice)}
           <div class="panel">
             <h2>Invoice Details</h2>
             <div class="grid-3">
@@ -7031,9 +6998,9 @@ app.post("/invoices/:id/edit", async (req, res) => {
     const existing = (await pool.query("SELECT restricted_layout FROM invoices WHERE id = $1", [req.params.id])).rows[0];
     if (!existing) return res.status(404).send("Invoice not found");
     if (existing.restricted_layout && currentUserRole(req) !== "admin") return res.status(403).send("Admin permission required.");
-    const restrictedError = restrictedInvoiceRequestError(req, companyKey, paymentMethod);
-    if (restrictedError) return res.status(403).send(escapeHtml(restrictedError));
-    const restricted = req.body.restricted_layout === "true";
+    // Preserve the approval and template of previously issued restricted invoices.
+    const restricted = existing.restricted_layout === true;
+    if (restricted && (companyKey !== "locksmiths" || paymentMethod !== "Bank transfer")) return res.status(400).send("Historic restricted invoices must retain their original company and payment method.");
 
 
     if (!companies[companyKey]) return res.status(400).send("Invalid company selected.");
@@ -7101,8 +7068,9 @@ app.post("/invoices/:id/edit", async (req, res) => {
           total = $19,
           notes = $20,
           restricted_layout = $22,
-          restricted_approved_by = CASE WHEN $22::boolean THEN $23 ELSE NULL END,
-          restricted_approved_at = CASE WHEN $22::boolean THEN NOW() ELSE NULL END,
+          restricted_approved_by = CASE WHEN $22::boolean THEN COALESCE(restricted_approved_by, $23) ELSE NULL END,
+          restricted_approved_at = CASE WHEN $22::boolean THEN restricted_approved_at ELSE NULL END,
+          locksmiths_layout_v2 = CASE WHEN $2 <> 'locksmiths' THEN FALSE WHEN company_key <> 'locksmiths' THEN TRUE ELSE locksmiths_layout_v2 END,
           updated_at = NOW()
       WHERE id = $21 AND (NOT restricted_layout OR $24::boolean)
     `, [
@@ -7494,7 +7462,7 @@ app.get("/insurance-reports/:id/pdf", async (req, res) => {
 });
 
 
-function sendRestrictedInvoicePdf(res, invoice, lineItems) {
+function sendLocksmithsInvoicePdf(res, invoice, lineItems) {
   const company = companies.locksmiths;
   const doc = new PDFDocument({ size: "A4", margin: 45 });
   res.setHeader("Content-Type","application/pdf");
@@ -7531,8 +7499,18 @@ function sendRestrictedInvoicePdf(res, invoice, lineItems) {
   doc.font("Helvetica").fontSize(10).text("SubTotal",375,y+12).text(money(invoice.subtotal),470,y+12,{width:75,align:"right"});
   doc.text("VAT",375,y+30).text(money(invoice.vat_amount),470,y+30,{width:75,align:"right"});
   doc.font("Helvetica-Bold").text("TOTAL",375,y+50).text(money(invoice.total),470,y+50,{width:75,align:"right"});
-  doc.font("Helvetica").text("Please pay via BACS transfer to:",45,y+22,{width:310});
-  doc.font("Helvetica-Bold").text("24H Locksmiths Ltd",45,y+42).font("Helvetica").text("SC: 23-11-85",45,y+58).text("AC: 82376611",45,y+74);
+  if (invoice.locksmiths_layout_v2) {
+    doc.font("Helvetica-Bold").text("Payment: " + pdfText(invoice.payment_method),45,y+12,{width:310});
+    doc.font("Helvetica").text("Status: " + pdfText(invoice.paid_status),45,y+28,{width:310});
+    if (invoice.payment_method === "Bank transfer") {
+      doc.text("24H Locksmiths Ltd",45,y+46).text("SC: 23-11-85",45,y+62).text("AC: 82376611",45,y+78);
+    } else {
+      doc.text("Cash payment to be collected/confirmed by the office.",45,y+48,{width:260});
+    }
+  } else {
+    doc.font("Helvetica").text("Please pay via BACS transfer to:",45,y+22,{width:310});
+    doc.font("Helvetica-Bold").text("24H Locksmiths Ltd",45,y+42).font("Helvetica").text("SC: 23-11-85",45,y+58).text("AC: 82376611",45,y+74);
+  }
   doc.text(pdfText(invoice.notes || "6 months warranty on parts fitted"),315,y+80,{width:230,height:45});
   doc.font("Helvetica-Bold").text(company.name,45,y+140,{width:505,align:"center"});
   doc.font("Helvetica").text(company.footer,45,y+155,{width:505,align:"center"}).text(`REG: ${company.reg}, VAT NO: ${company.vat}`,45,y+170,{width:505,align:"center"});
@@ -7554,8 +7532,9 @@ app.get("/invoices/:id/pdf", async (req, res) => {
 
     if (invoice.restricted_layout) {
       if (currentUserRole(req) !== "admin" || !invoice.restricted_approved_at) return res.status(403).send("Admin permission required.");
-      return sendRestrictedInvoicePdf(res, invoice, lineItems);
+      return sendLocksmithsInvoicePdf(res, invoice, lineItems);
     }
+    if (invoice.company_key === "locksmiths" && invoice.locksmiths_layout_v2) return sendLocksmithsInvoicePdf(res, invoice, lineItems);
 
     const siteSameAsInvoice = invoice.site_same_as_invoice !== false;
     const siteAddress = siteSameAsInvoice ? invoice.customer_address : invoice.site_address;
@@ -17795,7 +17774,7 @@ app.post('/tech-workspace/:token/job/:id/invoice/create', async (req, res) => {
         customer_postcode, customer_phone, site_same_as_invoice, site_address, site_postcode,
         customer_email, invoice_date, locksmith_name, paid_status, line_items,
         subtotal, vat_amount, total, notes, created_by_technician_id, linked_job_id,
-        invoice_source, created_at, updated_at
+        invoice_source, created_at, updated_at, locksmiths_layout_v2
       )
       VALUES (
         $1,$2,$3,$4,'Draft only',
@@ -17803,7 +17782,7 @@ app.post('/tech-workspace/:token/job/:id/invoice/create', async (req, res) => {
         $7,$8,$9,$10,$11,
         $12,$13,$14,$15,$16,
         $17,$18,$19,$20,$21,$22,
-        'technician_job',NOW(),NOW()
+        'technician_job',NOW(),NOW(),($2 = 'locksmiths')
       )
       RETURNING id, invoice_number, total
     `, [
@@ -17926,6 +17905,7 @@ app.get('/tech-workspace/:token/job/:id/invoice/:invoiceId/pdf', async (req, res
     const lineItems = Array.isArray(invoice.line_items)
       ? invoice.line_items
       : JSON.parse(invoice.line_items || '[]');
+    if (invoice.company_key === 'locksmiths' && invoice.locksmiths_layout_v2) return sendLocksmithsInvoicePdf(res, invoice, lineItems);
 
     const siteSameAsInvoice = invoice.site_same_as_invoice !== false;
     const siteAddress = siteSameAsInvoice ? invoice.customer_address : invoice.site_address;
