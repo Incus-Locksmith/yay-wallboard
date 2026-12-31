@@ -9276,6 +9276,8 @@ async function ensureYesterdayDailyReport() {
   }
 }
 
+require("./historical-technician-earnings").registerHistoricalTechnicianEarnings(app, {pool, sharedStyles, nav, escapeHtml, currentUserRole, londonDateParts});
+
 app.get("/reports", async (req, res) => {
   try {
     const nowParts = londonDateParts();
@@ -9344,6 +9346,7 @@ app.get("/reports", async (req, res) => {
 
         <div class="page-actions">
           <a class="action-button" href="/reports/management?range=this_month">Management Report</a>
+          <a class="action-button" href="/reports/historical-technician-earnings">Historical Technician Earnings</a>
           <a class="action-button" href="/reports/cancellations">Cancellation Report</a>
           <a class="action-button amber" href="/reports/jobs.csv?range=this_week">Download jobs CSV</a>
           <a class="action-button dark" href="/reports/invoices.csv">Invoices CSV</a>
