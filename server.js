@@ -338,7 +338,7 @@ function currentUserRole(req) {
 }
 
 function requirePortalPermissions(req, res, next) {
-  const path = req.path || "";
+  const path = String(req.path || "").toLowerCase().replace(/\/+$/,"");
   const role = currentUserRole(req);
 
   if (path.startsWith("/admin") && role !== "admin") {
@@ -362,7 +362,8 @@ function requirePortalPermissions(req, res, next) {
       (req.method === "GET" && path === "/disputes/new") ||
       (req.method === "POST" && path === "/disputes/save" && !String(req.body.id || "").trim());
 
-    if (!canRaiseNewDispute) {
+    const canHandleRefund = req.method === "POST" && /^\/disputes\/\d+\/refund\/(approve|reject|paperwork|complete)$/.test(path) && !!req.refundPermissions;
+    if (!canRaiseNewDispute && !canHandleRefund) {
       return res.status(403).send(`
         <!DOCTYPE html><html><head><title>Admin access required</title><style>${sharedStyles()}</style></head>
         <body>${nav(req)}<h1>Admin access required</h1><div class="panel"><p>The Dispute Dashboard is only available to Admin users.</p><p>All team members can still raise a new dispute from the Dispatch Board.</p><a class="button" href="/jobs">Back to Dispatch Board</a></div></body></html>
@@ -372,6 +373,28 @@ function requirePortalPermissions(req, res, next) {
 
   next();
 }
+
+async function refundPermissions(req) {
+  const name = currentAgentName(req);
+  if (!name) return {request:false,approve:false,process:false};
+  const u = (await pool.query("SELECT name,role FROM app_users WHERE name=$1 AND active=TRUE",[name])).rows[0];
+  const key=String(u?.name||"").trim().toLowerCase();
+  return {request:!!u && ["dispatcher","manager","admin"].includes(u.role),approve:!!u && ["christian","daniel"].includes(key),process:!!u && ["daniel","selma","hemen","nicky"].includes(key)};
+}
+async function refundRoutePermissions(req,res,next) {
+  try {
+    const path=String(req.path||'').toLowerCase().replace(/\/+$/,'');
+    if (!(path==="/refunds" || path.startsWith("/refunds/") || path.startsWith("/refund-documents") || /^\/disputes\/\d+\/refund\//.test(path))) return next();
+    const p=await refundPermissions(req); req.refundPermissions=p;
+    let allowed=p.request;
+    if(path.startsWith("/refund-documents")) allowed=req.method==="GET" ? (path.endsWith("/new")?p.process:p.approve||p.process) : p.process;
+    if(/\/refund\/(approve|reject)$/.test(path)) allowed=p.approve;
+    if(/\/refund\/(paperwork|complete)$/.test(path)) allowed=p.process;
+    if(!allowed) return res.status(403).send("Refund permission required.");
+    next();
+  } catch(e) { console.error("Refund permission error",e);res.status(500).send("Refund permissions unavailable."); }
+}
+app.use(refundRoutePermissions);
 
 app.use(requirePortalPermissions);
 
@@ -2761,13 +2784,14 @@ function nav(req) {
             <a href="/invoices">Active invoices</a>
             <a href="/invoices/historic">Historic invoices</a>
             <a href="/invoices/new">New invoice</a>
-            <a href="/refund-documents">Refund documentation</a>
+            ${["christian","daniel","selma","hemen","nicky"].includes(String(currentAgentName(req)).trim().toLowerCase()) ? '<a href="/refund-documents">Refund documentation</a>' : ""}
             <a href="/invoice-items">Invoice items</a>
             <a href="/invoice-templates">Account templates</a>
           </div>
         </div>
         ${canViewReports ? `<a class="side-link${active("/reports")}" href="/reports"><span class="side-dot dot-green"></span><span>Reports</span></a>` : ""}
         <a class="side-link${active("/payment-chasing")}" href="/payment-chasing"><span class="side-dot dot-amber"></span><span>Payment chasing</span></a>
+        <a class="side-link${active("/refunds")}" href="/refunds"><span class="side-dot dot-red"></span><span>Refund Management</span></a>
         ${isAdmin ? `<a class="side-link${active("/disputes")}" href="/disputes"><span class="side-dot dot-red"></span><span>Disputes</span></a>` : ""}
 
         ${isAdmin ? `
@@ -3739,6 +3763,8 @@ async function initDb() {
   await pool.query(`ALTER TABLE disputes ADD COLUMN IF NOT EXISTS refund_completed_at TIMESTAMP;`);
   await pool.query(`ALTER TABLE disputes ADD COLUMN IF NOT EXISTS refund_completed_by TEXT;`);
   await pool.query(`ALTER TABLE disputes ADD COLUMN IF NOT EXISTS refund_completion_reference TEXT;`);
+  await pool.query(`ALTER TABLE disputes ADD COLUMN IF NOT EXISTS refund_payment_method TEXT;`);
+  await pool.query(`ALTER TABLE disputes ADD COLUMN IF NOT EXISTS refund_original_requested_amount NUMERIC(10,2);`);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS dispute_refund_audit_log (
       id SERIAL PRIMARY KEY,
@@ -6138,7 +6164,7 @@ app.get("/refund-documents/:id/edit", async (req, res) => {
     const audit = (await pool.query(`SELECT * FROM refund_document_audit_log WHERE refund_document_id=$1 ORDER BY created_at DESC,id DESC LIMIT 30`, [req.params.id])).rows;
     res.send(`<!DOCTYPE html><html><head><title>Edit Refund Document</title><style>${sharedStyles()}</style></head><body>${nav(req)}
       <h1>${escapeHtml(docRow.document_number)}</h1><div class="subtitle">${escapeHtml(refundDocumentTypeLabel(docRow.document_type))}</div>
-      <div class="panel"><a class="button green" href="/refund-documents/${docRow.id}/pdf" target="_blank">Open PDF</a> <a class="button secondary" href="/refund-documents">Back to refund documents</a></div>
+      <div class="panel"><a class="button green" href="/refund-documents/${docRow.id}/pdf" target="_blank">Open PDF</a> <a class="button secondary" href="/refund-documents">Back to refund documents</a> <a class="button" href="/refunds">Refund Management</a></div>
       <form class="panel" method="post" action="/refund-documents/${docRow.id}/edit">
         <div class="grid-2">
           <div class="field"><label>Document number</label><input name="document_number" required value="${escapeHtml(docRow.document_number)}"></div>
@@ -6164,18 +6190,23 @@ app.get("/refund-documents/:id/edit", async (req, res) => {
 });
 
 app.post("/refund-documents/:id/edit", async (req, res) => {
+  const client=await pool.connect();
   try {
-    const old = (await pool.query(`SELECT * FROM refund_documents WHERE id=$1`, [req.params.id])).rows[0];
+    await client.query("BEGIN");
+    const linked=(await client.query("SELECT refund_amount,refund_completed_at FROM disputes WHERE refund_document_id=$1 FOR UPDATE",[req.params.id])).rows[0];
+    const old = (await client.query(`SELECT * FROM refund_documents WHERE id=$1 FOR UPDATE`, [req.params.id])).rows[0];
     if (!old) return res.status(404).send("Refund document not found");
     const number = String(req.body.document_number || "").trim();
     const total = Number(req.body.total_amount || 0);
+    if(linked && (linked.refund_completed_at || Number(linked.refund_amount)!==total || String(req.body.status||"")!==String(old.status||"") || String(req.body.original_job_reference||"")!==String(old.original_job_reference||""))) return res.status(409).send("Linked refund paperwork must match the approved amount and status. Completed paperwork cannot be edited.");
     if (!number || !String(req.body.client_name || "").trim() || !String(req.body.reason || "").trim() || !Number.isFinite(total) || total <= 0) return res.status(400).send("Required refund document fields are missing.");
-    const duplicate = await pool.query(`SELECT id FROM refund_documents WHERE LOWER(document_number)=LOWER($1) AND id<>$2 LIMIT 1`, [number, req.params.id]);
+    const duplicate = await client.query(`SELECT id FROM refund_documents WHERE LOWER(document_number)=LOWER($1) AND id<>$2 LIMIT 1`, [number, req.params.id]);
     if (duplicate.rows.length) return res.status(400).send("That refund document number already exists.");
-    await pool.query(`UPDATE refund_documents SET document_number=$1,document_date=$2,client_name=$3,client_address=$4,client_postcode=$5,client_email=$6,client_vat_number=$7,original_job_reference=$8,original_invoice_reference=$9,reason=$10,net_amount=$11,vat_amount=$12,total_amount=$13,vat_treatment=$14,bank_reference=$15,client_account_number=$16,client_sort_code=$17,notes=$18,status=$19,updated_at=NOW() WHERE id=$20`, [number, req.body.document_date, req.body.client_name, req.body.client_address || "", req.body.client_postcode || "", req.body.client_email || "", req.body.client_vat_number || "", req.body.original_job_reference || "", req.body.original_invoice_reference || "", req.body.reason, 0, 0, total, "", req.body.bank_reference || "", req.body.client_account_number || "", req.body.client_sort_code || "", req.body.notes || "", req.body.status || "Draft", req.params.id]);
-    await pool.query(`INSERT INTO refund_document_audit_log (refund_document_id,action_type,details,changed_by,created_at) VALUES ($1,'edited',$2,$3,NOW())`, [req.params.id, `Updated ${number}; status ${req.body.status || "Draft"}; total ${money(total)}`, currentAgentName(req) || "Unknown"]);
+    await client.query(`UPDATE refund_documents SET document_number=$1,document_date=$2,client_name=$3,client_address=$4,client_postcode=$5,client_email=$6,client_vat_number=$7,original_job_reference=$8,original_invoice_reference=$9,reason=$10,net_amount=$11,vat_amount=$12,total_amount=$13,vat_treatment=$14,bank_reference=$15,client_account_number=$16,client_sort_code=$17,notes=$18,status=$19,updated_at=NOW() WHERE id=$20`, [number, req.body.document_date, req.body.client_name, req.body.client_address || "", req.body.client_postcode || "", req.body.client_email || "", req.body.client_vat_number || "", req.body.original_job_reference || "", req.body.original_invoice_reference || "", req.body.reason, 0, 0, total, "", req.body.bank_reference || "", req.body.client_account_number || "", req.body.client_sort_code || "", req.body.notes || "", req.body.status || "Draft", req.params.id]);
+    await client.query(`INSERT INTO refund_document_audit_log (refund_document_id,action_type,details,changed_by,created_at) VALUES ($1,'edited',$2,$3,NOW())`, [req.params.id, `Updated ${number}; status ${req.body.status || "Draft"}; total ${money(total)}`, currentAgentName(req) || "Unknown"]);
+    await client.query("COMMIT");
     res.redirect(`/refund-documents/${req.params.id}/edit?saved=1`);
-  } catch (error) { console.error("Save refund document error:", error); res.status(500).send("Could not save refund document."); }
+  } catch (error) { console.error("Save refund document error:", error); res.status(500).send("Could not save refund document."); } finally { await client.query("ROLLBACK").catch(()=>{}); client.release(); }
 });
 
 app.get("/refund-documents/:id/pdf", async (req, res) => {
@@ -21138,6 +21169,38 @@ app.get("/disputes", async (req, res) => {
   }
 });
 
+async function refundManagement(req,res) {
+  try {
+    const p=await refundPermissions(req), by=currentAgentName(req);
+    if(!p.request) return res.status(403).send('Refund permission required.');
+    const rows=(await pool.query(`SELECT d.*,j.job_number,j.final_value,t.name AS technician_name,rd.document_number,rd.id AS paperwork_id 
+      FROM disputes d LEFT JOIN jobs j ON j.id=d.job_id LEFT JOIN technicians t ON t.id=COALESCE(d.technician_id,j.assigned_technician_id)
+      LEFT JOIN refund_documents rd ON rd.id=d.refund_document_id
+      WHERE d.refund_requested_at IS NOT NULL AND ($1 OR d.refund_requested_by=$2)
+      ORDER BY d.refund_requested_at DESC`,[p.approve||p.process,by])).rows;
+    const stage=d=>d.refund_completed_at?"completed":d.refund_rejected_at?"declined":d.refund_approved_at?"approved":"pending";
+    const labels={pending:"Awaiting approval",approved:"Approved — awaiting refund",completed:"Completed",declined:"Declined"};
+    const filter=["all","pending","approved","completed","declined"].includes(req.query.stage)?req.query.stage:"all";
+    const cards=Object.keys(labels).map(k=>{const group=rows.filter(d=>stage(d)===k);return `<a class="card" href="/refunds?stage=${k}"><h2>${money(group.reduce((sum,d)=>sum+Number(d.refund_amount||0),0))}</h2><p>${escapeHtml(labels[k])} · ${group.length}</p></a>`}).join("");
+    const list=rows.filter(d=>filter==="all"||stage(d)===filter).map(d=>{
+      const k=stage(d), id=Number(d.id);
+      const approve=k==="pending"&&p.approve?`<form method="POST" action="/disputes/${id}/refund/approve" onsubmit="return confirm('Authorise this refund amount?');" class="grid-2"><div><label>Authorised amount</label><input name="refund_amount" type="number" step="0.01" min="0.01" value="${Number(d.refund_amount||0).toFixed(2)}" required></div><div><label>Approval note</label><input name="note"></div><button type="submit">Approve refund</button></form>
+      <form method="POST" action="/disputes/${id}/refund/reject" class="grid-2"><div><label>Decline reason</label><input name="note" required></div><button type="submit">Decline refund</button></form>`:"";
+      const bank=k==="approved"&&p.process&&!d.refund_document_id?`<form method="POST" action="/disputes/${id}/refund/paperwork"><input type="hidden" name="document_type" value="client_refund_invoice"><button type="submit">Bank transfer — generate paperwork</button></form>`:"";
+      const doc=d.paperwork_id&&(p.process||p.approve)?`<p>Bank paperwork: <a href="/refund-documents/${Number(d.paperwork_id)}/pdf" target="_blank" rel="noopener">${escapeHtml(d.document_number||"Open PDF")}</a>${p.process&&k==="approved"?` · <a href="/refund-documents/${Number(d.paperwork_id)}/edit">Edit details</a>`:""}</p>`:"";
+      const finish=k==="approved"&&p.process?`<form method="POST" action="/disputes/${id}/refund/complete" onsubmit="return confirm('Record this refund as actually paid? This does not send money.');" class="grid-2"><div><label>Payment method</label><select required name="payment_method"><option value="">Select method</option>${d.refund_document_id?'<option value="bank_transfer">Bank transfer</option>':'<option value="stripe">Stripe</option>'}</select></div><div><label>Actual refund / bank transaction reference</label><input required name="reference"></div><div><label>Completion note</label><input name="note"></div><button type="submit">Record refund paid</button></form>`:"";
+      return `<article class="panel"><div class="topbar"><div><h2>${escapeHtml(d.job_number||"Dispute #"+id)} · ${escapeHtml(d.technician_name||"Unassigned")}</h2><div class="subtitle">${escapeHtml(d.customer_name||"")} · Requested by ${escapeHtml(d.refund_requested_by||"Unknown")} · ${escapeHtml(formatDateTime(d.refund_requested_at))}</div></div><div><strong>${money(d.refund_amount||0)}</strong> · ${escapeHtml(labels[k])}</div></div>
+        <p>${escapeHtml(d.refund_request_note||d.complaint_summary||"No reason recorded")}</p>${d.refund_original_requested_amount!=null&&Number(d.refund_original_requested_amount)!==Number(d.refund_amount)?`<p>Original request: ${money(d.refund_original_requested_amount)}</p>`:""}
+        ${d.refund_approved_at?`<p>Approved by ${escapeHtml(d.refund_approved_by||"Unknown")} · ${escapeHtml(formatDateTime(d.refund_approved_at))} · ${escapeHtml(d.refund_approval_note||"")}</p>`:""}
+        ${d.refund_rejected_at?`<p>Declined by ${escapeHtml(d.refund_rejected_by||"Unknown")} · ${escapeHtml(d.refund_rejection_note||"")}</p>`:""}
+        ${d.refund_completed_at?`<p>Paid by ${escapeHtml(d.refund_completed_by||"Unknown")} · ${escapeHtml(formatDateTime(d.refund_completed_at))} · ${escapeHtml(d.refund_payment_method||"Method not recorded")} · ${escapeHtml(d.refund_completion_reference||"")}</p>`:""}
+        ${approve}${bank}${doc}${finish}</article>`;
+    }).join("");
+    res.send(`<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Refund Management</title><style>${sharedStyles()}</style></head><body>${nav(req)}<h1>Refund Management</h1><p class="subtitle">${p.approve||p.process?"All refund requests":"Your own refund requests"} · All dates</p><div class="page-actions"><a class="button" href="/jobs">Find job to request refund</a><a class="button secondary" href="/refunds?stage=all">All requests</a></div><div class="cards">${cards}</div><h2>${escapeHtml(labels[filter]||"All requests")}</h2>${list||"<p>No requests in this stage.</p>"}<p class="muted">Payments are made outside this page. Record completion only when funds have actually been refunded.</p></body></html>`);
+  }catch(e){console.error("Refund management",e);res.status(500).send("Refund Management unavailable.");}
+}
+app.get("/refunds",refundManagement);
+
 app.get("/disputes/new", async (req, res) => {
   try {
     const jobId = parseOptionalInt(req.query.job_id);
@@ -21214,6 +21277,7 @@ app.get("/disputes/new", async (req, res) => {
           <div><label>Resolution notes</label><textarea name="resolution_notes" rows="5" placeholder="Refund agreed, email sent, bank chargeback notes, manager decision, etc."></textarea></div>
 
           <button type="submit">Save dispute</button>
+          <button type="submit" name="submit_refund" value="true">Request refund for approval</button>
           <a class="button secondary" href="/jobs">Cancel</a>
         </form>
       </body>
@@ -21265,7 +21329,7 @@ app.get("/disputes/:id", async (req, res) => {
             <h1>Dispute #${dispute.id}</h1>
             <div class="subtitle">Created ${formatDateTime(dispute.created_at)} · Updated ${formatDateTime(dispute.updated_at)}</div>
           </div>
-          <a class="button secondary" href="/disputes">Back to disputes</a>
+          <a class="button secondary" href="/disputes">Back to disputes</a> <a class="button" href="/refunds">Open Refund Management</a>
         </div>
 
         <div class="cards">
@@ -21302,7 +21366,7 @@ app.get("/disputes/:id", async (req, res) => {
           <div class="topbar" style="margin-bottom:10px;">
             <div>
               <h2 style="margin:0;">Refund process</h2>
-              <div class="subtitle">Request → approve → raise paperwork → confirm refund completed.</div>
+              <div class="subtitle">Request → approve → bank paperwork if required → confirm refund completed.</div>
             </div>
           </div>
 
@@ -21314,7 +21378,7 @@ app.get("/disputes/:id", async (req, res) => {
                 ${dispute.refund_rejected_at ? `<br><span class="muted">${escapeHtml(formatDateTime(dispute.refund_rejected_at))} · ${escapeHtml(dispute.refund_rejected_by || "")}</span>` : (dispute.refund_approved_at ? `<br><span class="muted">${escapeHtml(formatDateTime(dispute.refund_approved_at))} · ${escapeHtml(dispute.refund_approved_by || "")}</span>` : "")}
               </p>
             </div>
-            <div class="card"><h2>${dispute.refund_paperwork_at ? "✓" : "3"}</h2><p>Paperwork raised${dispute.refund_paperwork_at ? `<br><span class="muted">${escapeHtml(formatDateTime(dispute.refund_paperwork_at))} · ${escapeHtml(dispute.refund_paperwork_by || "")}</span>` : ""}</p></div>
+            <div class="card"><h2>${dispute.refund_paperwork_at ? "✓" : "3"}</h2><p>Bank paperwork (if required)${dispute.refund_paperwork_at ? `<br><span class="muted">${escapeHtml(formatDateTime(dispute.refund_paperwork_at))} · ${escapeHtml(dispute.refund_paperwork_by || "")}</span>` : ""}</p></div>
             <div class="card"><h2>${dispute.refund_completed_at ? "✓" : "4"}</h2><p>Refund completed${dispute.refund_completed_at ? `<br><span class="muted">${escapeHtml(formatDateTime(dispute.refund_completed_at))} · ${escapeHtml(dispute.refund_completed_by || "")}</span>` : ""}</p></div>
           </div>
 
@@ -21328,57 +21392,7 @@ app.get("/disputes/:id", async (req, res) => {
             </form>
           ` : ""}
 
-          ${dispute.refund_requested_at && !dispute.refund_approved_at && !dispute.refund_rejected_at ? `
-            <div style="margin-bottom:12px;"><strong>Requested amount:</strong> ${money(dispute.refund_amount)}${dispute.refund_request_note ? ` · ${escapeHtml(dispute.refund_request_note)}` : ""}</div>
-            <form method="POST" action="/disputes/${dispute.id}/refund/approve" onsubmit="return confirm('Approve this refund?');" style="margin-bottom:14px;">
-              <div class="grid-2">
-                <div><label>Approved refund amount</label><input name="refund_amount" value="${escapeHtml(dispute.refund_amount || "")}" placeholder="£0.00" required></div>
-                <div><label>Approval note</label><input name="note" placeholder="Approval reference / manager note"></div>
-              </div>
-              <button class="button green" type="submit">Approve refund</button>
-            </form>
-
-            <form method="POST" action="/disputes/${dispute.id}/refund/reject" onsubmit="return confirm('Mark this refund request as NOT approved?');">
-              <div class="grid-2">
-                <div><label>Reason refund not approved</label><input name="note" placeholder="Why has this refund request been declined?" required></div>
-                <div style="display:flex;align-items:end;"><button class="button secondary" type="submit">Refund not approved</button></div>
-              </div>
-            </form>
-          ` : ""}
-
-          ${dispute.refund_rejected_at ? `
-            <div style="padding:12px 14px;border:2px solid #ef4444;border-radius:8px;background:#fef2f2;margin-bottom:14px;">
-              <strong>✕ Refund not approved</strong><br>
-              Decision ${escapeHtml(formatDateTime(dispute.refund_rejected_at))} by ${escapeHtml(dispute.refund_rejected_by || "Unknown")}.
-              ${dispute.refund_rejection_note ? `<br><strong>Reason:</strong> ${escapeHtml(dispute.refund_rejection_note)}` : ""}
-            </div>
-          ` : ""}
-
-          ${dispute.refund_approved_at && !dispute.refund_rejected_at && !dispute.refund_paperwork_at ? `
-            <div style="margin-bottom:12px;"><strong>Approved refund:</strong> ${money(dispute.refund_amount)}${dispute.refund_approval_note ? ` · ${escapeHtml(dispute.refund_approval_note)}` : ""}</div>
-            <form method="POST" action="/disputes/${dispute.id}/refund/paperwork">
-              <div class="grid-2">
-                <div><label>Paperwork type</label><select name="document_type"><option value="client_refund_invoice">Client Refund Invoice / Bank Supporting Document</option><option value="credit_note">24H Credit Note</option></select></div>
-                <div><label>Paperwork note</label><input name="note" placeholder="Optional internal note"></div>
-              </div>
-              <button class="button" type="submit">Raise refund paperwork</button>
-            </form>
-          ` : ""}
-
-          ${dispute.refund_paperwork_at && !dispute.refund_completed_at ? `
-            <div style="margin-bottom:12px;">
-              <strong>Paperwork:</strong>
-              ${refundDocument ? `<a href="/refund-documents/${refundDocument.id}/edit">${escapeHtml(refundDocument.document_number)}</a> · <a href="/refund-documents/${refundDocument.id}/pdf" target="_blank">Open PDF</a>` : "Paperwork record linked"}
-            </div>
-            <form method="POST" action="/disputes/${dispute.id}/refund/complete" onsubmit="return confirm('Confirm that the refund has actually been completed? This will close the refund workflow.');">
-              <div class="grid-2">
-                <div><label>Receipt / transaction number</label><input name="reference" required placeholder="Bank receipt, transaction number or payment reference"></div>
-                <div><label>Completion note</label><input name="note" placeholder="Optional note"></div>
-              </div>
-              <button class="button green" type="submit">Confirm refund completed</button>
-            </form>
-          ` : ""}
-
+          ${dispute.refund_requested_at && !dispute.refund_completed_at ? `<p>Use Refund Management to approve, decline, generate bank transfer paperwork or record payment.</p><a class="button" href="/refunds">Open Refund Management</a>` : ""}
           ${dispute.refund_completed_at ? `
             <div style="padding:12px 14px;border:2px solid #22c55e;border-radius:8px;background:#f0fdf4;">
               <strong>✓ Refund completed</strong><br>
@@ -21447,6 +21461,7 @@ app.post("/disputes/:id/resolution", async (req, res) => {
     const dispute = (await pool.query(`SELECT * FROM disputes WHERE id=$1`, [id])).rows[0];
     if (!dispute) return res.status(404).send("Dispute not found");
 
+    if(dispute.refund_requested_at) return res.status(409).send("Use Refund Management for an existing refund request.");
     const newStatus = resolutionType === "partial_refund"
       ? (dispute.refund_requested_at ? dispute.status : "open_dispute")
       : "resolved";
@@ -21456,7 +21471,7 @@ app.post("/disputes/:id/resolution", async (req, res) => {
       SET resolution_type=$1, resolution_notes=$2, status=$3,
           updated_by=$4, updated_at=NOW(),
           resolved_at=CASE WHEN $3='resolved' THEN COALESCE(resolved_at,NOW()) ELSE NULL END
-      WHERE id=$5
+      WHERE id=$5 AND refund_requested_at IS NULL
     `,[resolutionType,resolutionNotes,newStatus,by,id]);
 
     await pool.query(`
@@ -21472,23 +21487,35 @@ app.post("/disputes/:id/resolution", async (req, res) => {
 });
 
 app.post("/disputes/:id/refund/request", async (req, res) => {
+  if(!(await refundPermissions(req).catch(()=>({}))).request) return res.status(403).send("Refund permission required.");
+  const client=await pool.connect();
   try {
+    await client.query("BEGIN");
     const id = Number(req.params.id);
     const amount = parseMoneyInput(req.body.refund_amount);
     if (!Number.isFinite(amount) || amount <= 0) return res.status(400).send("Enter a valid refund amount.");
-    const dispute = (await pool.query(`SELECT * FROM disputes WHERE id=$1`, [id])).rows[0];
+    const dispute = (await client.query(`SELECT * FROM disputes WHERE id=$1`, [id])).rows[0];
     if (!dispute) return res.status(404).send("Dispute not found");
     if (dispute.resolution_type !== "partial_refund") return res.status(400).send("Set the resolution type to Partial refund agreed before starting the refund process.");
     if (dispute.refund_requested_at) return res.status(400).send("A refund has already been requested for this dispute.");
+    if(dispute.job_id) {
+      await client.query("SELECT id FROM jobs WHERE id=$1 FOR UPDATE",[dispute.job_id]);
+      const existing=await client.query("SELECT id FROM disputes WHERE job_id=$1 AND id<>$2 AND refund_requested_at IS NOT NULL AND refund_rejected_at IS NULL AND refund_completed_at IS NULL",[dispute.job_id,id]);
+      if(existing.rowCount) return res.status(409).send("An active refund request already exists for this job.");
+    }
     const by = currentAgentName(req) || "Unknown";
     const note = String(req.body.note || "").trim();
-    await pool.query(`UPDATE disputes SET refund_amount=$1, refund_requested_at=NOW(), refund_requested_by=$2, refund_request_note=$3, status='refund_requested', updated_by=$2, updated_at=NOW() WHERE id=$4`, [amount, by, note, id]);
-    await pool.query(`INSERT INTO dispute_refund_audit_log (dispute_id,action_type,details,changed_by,created_at) VALUES ($1,'Refund requested',$2,$3,NOW())`, [id, `${money(amount)} requested${note ? ` · ${note}` : ""}`, by]);
-    res.redirect(`/disputes/${id}`);
-  } catch (error) { console.error("Refund request error:", error); res.status(500).send("Could not request refund."); }
+    if(!note) return res.status(400).send('Refund reason required.');
+    if(amount>99999999.99 || (Number(dispute.disputed_amount)>0 && amount>Number(dispute.disputed_amount))) return res.status(400).send("Refund cannot exceed the disputed amount.");
+    const changed=await client.query(`WITH changed AS (UPDATE disputes SET refund_amount=$1, refund_original_requested_amount=$1, refund_requested_at=NOW(), refund_requested_by=$2, refund_request_note=$3, status='refund_requested', updated_by=$2, updated_at=NOW() WHERE id=$4 AND refund_requested_at IS NULL AND refund_approved_at IS NULL AND refund_completed_at IS NULL AND resolution_type='partial_refund' RETURNING id) INSERT INTO dispute_refund_audit_log(dispute_id,action_type,details,changed_by,created_at) SELECT id,\'Refund requested\',$5,$2,NOW() FROM changed RETURNING dispute_id`, [amount,by,note,id,`${money(amount)} requested${note ? ` · ${note}` : ""}`]);
+    if(!changed.rowCount) return res.status(409).send("Refund already requested.");
+    await client.query("COMMIT");
+    res.redirect("/refunds");
+  } catch (error) { console.error("Refund request error:", error); res.status(500).send("Could not request refund."); } finally {await client.query("ROLLBACK").catch(()=>{});client.release();}
 });
 
 app.post("/disputes/:id/refund/reject", async (req, res) => {
+  if(!(await refundPermissions(req).catch(()=>({}))).approve) return res.status(403).send("Refund permission required.");
   try {
     const id = Number(req.params.id);
     const dispute = (await pool.query(`SELECT * FROM disputes WHERE id=$1`, [id])).rows[0];
@@ -21501,23 +21528,17 @@ app.post("/disputes/:id/refund/reject", async (req, res) => {
     const note = String(req.body.note || "").trim();
     if (!note) return res.status(400).send("Enter a reason why the refund was not approved.");
 
-    await pool.query(`
-      UPDATE disputes
+    const changed=await pool.query(`WITH changed AS (UPDATE disputes
       SET refund_rejected_at=NOW(),
           refund_rejected_by=$1,
           refund_rejection_note=$2,
           status='under_review',
           updated_by=$1,
           updated_at=NOW()
-      WHERE id=$3
-    `, [by, note, id]);
+      WHERE id=$3 AND refund_approved_at IS NULL AND refund_rejected_at IS NULL AND refund_completed_at IS NULL RETURNING id) INSERT INTO dispute_refund_audit_log(dispute_id,action_type,details,changed_by,created_at) SELECT id,\'Refund not approved\',$2,$1,NOW() FROM changed RETURNING dispute_id`, [by,note,id]);
+    if(!changed.rowCount) return res.status(409).send("Refund already decided.");
 
-    await pool.query(`
-      INSERT INTO dispute_refund_audit_log (dispute_id,action_type,details,changed_by,created_at)
-      VALUES ($1,'Refund not approved',$2,$3,NOW())
-    `, [id, note, by]);
-
-    res.redirect(`/disputes/${id}`);
+    res.redirect("/refunds");
   } catch (error) {
     console.error("Refund rejection error:", error);
     res.status(500).send("Could not mark refund as not approved.");
@@ -21525,6 +21546,7 @@ app.post("/disputes/:id/refund/reject", async (req, res) => {
 });
 
 app.post("/disputes/:id/refund/approve", async (req, res) => {
+  if(!(await refundPermissions(req).catch(()=>({}))).approve) return res.status(403).send("Refund permission required.");
   try {
     const id = Number(req.params.id);
     const amount = parseMoneyInput(req.body.refund_amount);
@@ -21532,16 +21554,18 @@ app.post("/disputes/:id/refund/approve", async (req, res) => {
     const dispute = (await pool.query(`SELECT * FROM disputes WHERE id=$1`, [id])).rows[0];
     if (!dispute) return res.status(404).send("Dispute not found");
     if (!dispute.refund_requested_at) return res.status(400).send("The refund must be requested before it can be approved.");
-    if (dispute.refund_approved_at) return res.status(400).send("This refund has already been approved.");
+    if (dispute.refund_approved_at || dispute.refund_rejected_at || dispute.refund_completed_at) return res.status(400).send("This refund already has a decision.");
+    if(!Number.isFinite(Number(dispute.refund_original_requested_amount??dispute.refund_amount)) || amount>Number(dispute.refund_original_requested_amount??dispute.refund_amount)) return res.status(400).send("Approved amount cannot exceed the original request.");
     const by = currentAgentName(req) || "Unknown";
     const note = String(req.body.note || "").trim();
-    await pool.query(`UPDATE disputes SET refund_amount=$1, refund_approved_at=NOW(), refund_approved_by=$2, refund_approval_note=$3, status='refund_agreed', updated_by=$2, updated_at=NOW() WHERE id=$4`, [amount, by, note, id]);
-    await pool.query(`INSERT INTO dispute_refund_audit_log (dispute_id,action_type,details,changed_by,created_at) VALUES ($1,'Refund approved',$2,$3,NOW())`, [id, `${money(amount)} approved${note ? ` · ${note}` : ""}`, by]);
-    res.redirect(`/disputes/${id}`);
+    const changed=await pool.query(`WITH changed AS (UPDATE disputes SET refund_amount=$1, refund_approved_at=NOW(), refund_approved_by=$2, refund_approval_note=$3, status='refund_agreed', updated_by=$2, updated_at=NOW() WHERE id=$4 AND refund_approved_at IS NULL AND refund_rejected_at IS NULL AND refund_completed_at IS NULL RETURNING id) INSERT INTO dispute_refund_audit_log(dispute_id,action_type,details,changed_by,created_at) SELECT id,\'Refund approved\',$5,$2,NOW() FROM changed RETURNING dispute_id`, [amount,by,note,id,`${money(amount)} approved${note ? ` · ${note}` : ""}`]);
+    if(!changed.rowCount) return res.status(409).send("Refund already decided.");
+    res.redirect("/refunds");
   } catch (error) { console.error("Refund approval error:", error); res.status(500).send("Could not approve refund."); }
 });
 
 app.post("/disputes/:id/refund/paperwork", async (req, res) => {
+  if(!(await refundPermissions(req).catch(()=>({}))).process) return res.status(403).send("Refund permission required.");
   const client = await pool.connect();
   try {
     const id = Number(req.params.id);
@@ -21556,7 +21580,7 @@ app.post("/disputes/:id/refund/paperwork", async (req, res) => {
     `, [id]);
     const dispute = disputeResult.rows[0];
     if (!dispute) { await client.query("ROLLBACK"); return res.status(404).send("Dispute not found"); }
-    if (!dispute.refund_approved_at) { await client.query("ROLLBACK"); return res.status(400).send("The refund must be approved before paperwork can be raised."); }
+    if (!dispute.refund_approved_at || dispute.refund_rejected_at || dispute.refund_completed_at) { await client.query("ROLLBACK"); return res.status(400).send("Only an approved, unpaid refund can have paperwork raised."); }
     if (dispute.refund_document_id) { await client.query("ROLLBACK"); return res.redirect(`/refund-documents/${dispute.refund_document_id}/edit`); }
 
     const type = req.body.document_type === "credit_note" ? "credit_note" : "client_refund_invoice";
@@ -21573,7 +21597,7 @@ app.post("/disputes/:id/refund/paperwork", async (req, res) => {
     }
     const clientName = dispute.job_customer_name || dispute.customer_name || "Customer";
     const address = [dispute.address_line_1, dispute.address_line_2, dispute.address_line_3, dispute.town, dispute.county].filter(Boolean).join("\n");
-    const reason = "Partial refund as agreed";
+    const reason = "Refund as authorised";
     const by = currentAgentName(req) || "Unknown";
     const note = String(req.body.note || "").trim();
     const inserted = await client.query(`
@@ -21584,7 +21608,7 @@ app.post("/disputes/:id/refund/paperwork", async (req, res) => {
       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,0,$11,'',$12,'Approved',$13,NOW(),NOW()) RETURNING id
     `, [type, number, today, clientName, address, dispute.postcode || "", dispute.job_customer_email || "", dispute.job_number || (dispute.job_id ? jobNumber(dispute.job_id) : ""), originalInvoiceReference, reason, Number(dispute.refund_amount || 0), note, by]);
     const documentId = inserted.rows[0].id;
-    await client.query(`UPDATE disputes SET refund_document_id=$1, refund_paperwork_at=NOW(), refund_paperwork_by=$2, status='refund_paperwork_raised', updated_by=$2, updated_at=NOW() WHERE id=$3`, [documentId, by, id]);
+    await client.query(`UPDATE disputes SET refund_document_id=$1, refund_paperwork_at=NOW(), refund_paperwork_by=$2, refund_payment_method='bank_transfer', status='refund_paperwork_raised', updated_by=$2, updated_at=NOW() WHERE id=$3`, [documentId, by, id]);
     await client.query(`INSERT INTO refund_document_audit_log (refund_document_id,action_type,details,changed_by,created_at) VALUES ($1,'created from dispute',$2,$3,NOW())`, [documentId, `Created from dispute #${id}; approved refund ${money(dispute.refund_amount || 0)}`, by]);
     await client.query(`INSERT INTO dispute_refund_audit_log (dispute_id,action_type,details,changed_by,created_at) VALUES ($1,'Refund paperwork raised',$2,$3,NOW())`, [id, `${refundDocumentTypeLabel(type)} ${number} created${note ? ` · ${note}` : ""}`, by]);
     await client.query("COMMIT");
@@ -21597,13 +21621,21 @@ app.post("/disputes/:id/refund/paperwork", async (req, res) => {
 });
 
 app.post("/disputes/:id/refund/complete", async (req, res) => {
+  if(!(await refundPermissions(req).catch(()=>({}))).process) return res.status(403).send("Refund permission required.");
   const client = await pool.connect();
   try {
     const id = Number(req.params.id);
     await client.query("BEGIN");
     const dispute = (await client.query(`SELECT * FROM disputes WHERE id=$1 FOR UPDATE`, [id])).rows[0];
     if (!dispute) { await client.query("ROLLBACK"); return res.status(404).send("Dispute not found"); }
-    if (!dispute.refund_paperwork_at || !dispute.refund_document_id) { await client.query("ROLLBACK"); return res.status(400).send("Refund paperwork must be raised before completion can be confirmed."); }
+    const method=String(req.body.payment_method||"");
+    if(!["bank_transfer","stripe"].includes(method) || !dispute.refund_approved_at || dispute.refund_rejected_at) { await client.query("ROLLBACK"); return res.status(400).send("An approved refund and a valid payment method are required."); }
+    if(method==="bank_transfer" && (!dispute.refund_paperwork_at || !dispute.refund_document_id)) { await client.query("ROLLBACK"); return res.status(400).send("Bank transfer paperwork must be raised before recording completion."); }
+    if(method==="stripe" && dispute.refund_document_id) { await client.query("ROLLBACK"); return res.status(400).send("Bank paperwork already linked. Check the payment method before completion."); }
+    if(method==="bank_transfer") {
+      const doc=(await client.query("SELECT total_amount FROM refund_documents WHERE id=$1 FOR UPDATE",[dispute.refund_document_id])).rows[0];
+      if(!doc || Number(doc.total_amount)!==Number(dispute.refund_amount)) {await client.query("ROLLBACK");return res.status(409).send("Paperwork amount does not match the authorised refund.");}
+    }
     if (dispute.refund_completed_at) { await client.query("ROLLBACK"); return res.status(400).send("This refund is already marked completed."); }
     const by = currentAgentName(req) || "Unknown";
     const reference = String(req.body.reference || "").trim();
@@ -21612,12 +21644,12 @@ app.post("/disputes/:id/refund/complete", async (req, res) => {
       await client.query("ROLLBACK");
       return res.status(400).send("Receipt / transaction number is required before a refund can be marked completed.");
     }
-    await client.query(`UPDATE disputes SET refund_completed_at=NOW(), refund_completed_by=$1, refund_completion_reference=$2, status='refund_processed', resolved_at=COALESCE(resolved_at,NOW()), updated_by=$1, updated_at=NOW() WHERE id=$3`, [by, reference, id]);
-    await client.query(`UPDATE refund_documents SET status='Refund processed', bank_reference=CASE WHEN $1<>'' THEN $1 ELSE bank_reference END, notes=CASE WHEN $2<>'' THEN CONCAT(COALESCE(notes,''), CASE WHEN COALESCE(notes,'')<>'' THEN E'\\n' ELSE '' END, $2) ELSE notes END, updated_at=NOW() WHERE id=$3`, [reference, note, dispute.refund_document_id]);
-    await client.query(`INSERT INTO refund_document_audit_log (refund_document_id,action_type,details,changed_by,created_at) VALUES ($1,'refund processed',$2,$3,NOW())`, [dispute.refund_document_id, `${money(dispute.refund_amount || 0)} refund completed · Receipt / transaction ${reference}${note ? ` · ${note}` : ""}`, by]);
+    await client.query(`UPDATE disputes SET refund_completed_at=NOW(), refund_completed_by=$1, refund_completion_reference=$2, refund_payment_method=$4, status='refund_processed', resolved_at=COALESCE(resolved_at,NOW()), updated_by=$1, updated_at=NOW() WHERE id=$3`, [by, reference, id, method]);
+    if(dispute.refund_document_id) await client.query(`UPDATE refund_documents SET status='Refund processed', bank_reference=CASE WHEN $1<>'' THEN $1 ELSE bank_reference END, notes=CASE WHEN $2<>'' THEN CONCAT(COALESCE(notes,''), CASE WHEN COALESCE(notes,'')<>'' THEN E'\\n' ELSE '' END, $2) ELSE notes END, updated_at=NOW() WHERE id=$3`, [reference, note, dispute.refund_document_id]);
+    if(dispute.refund_document_id) await client.query(`INSERT INTO refund_document_audit_log (refund_document_id,action_type,details,changed_by,created_at) VALUES ($1,'refund processed',$2,$3,NOW())`, [dispute.refund_document_id, `${money(dispute.refund_amount || 0)} refund completed · Receipt / transaction ${reference}${note ? ` · ${note}` : ""}`, by]);
     await client.query(`INSERT INTO dispute_refund_audit_log (dispute_id,action_type,details,changed_by,created_at) VALUES ($1,'Refund completed',$2,$3,NOW())`, [id, `${money(dispute.refund_amount || 0)} completed · Receipt / transaction ${reference}${note ? ` · ${note}` : ""}`, by]);
     await client.query("COMMIT");
-    res.redirect(`/disputes/${id}`);
+    res.redirect("/refunds");
   } catch (error) {
     await client.query("ROLLBACK").catch(()=>{});
     console.error("Refund completion error:", error);
@@ -21632,6 +21664,31 @@ app.post("/disputes/save", async (req, res) => {
     const technicianId = parseOptionalInt(req.body.technician_id);
     let status = req.body.status || "open_dispute";
     const controlledRefundStatuses = ["refund_requested", "refund_agreed", "refund_paperwork_raised", "refund_processed"];
+    if(id) {
+      const current=(await pool.query("SELECT refund_requested_at FROM disputes WHERE id=$1",[id])).rows[0];
+      if(current?.refund_requested_at) return res.status(409).send("This case has a refund workflow. Use Refund Management to progress it.");
+    }
+    if(!id && controlledRefundStatuses.includes(status)) status="open_dispute";
+    if(!id && req.body.submit_refund==="true") {
+      const p=await refundPermissions(req);
+      if(!p.request) return res.status(403).send("Refund request permission required.");
+      const amount=parseMoneyInput(req.body.refund_amount), reason=String(req.body.complaint_summary||"").trim();
+      if(!jobId || !Number.isFinite(amount) || amount<=0 || amount>99999999.99 || !reason || (parseMoneyInput(req.body.disputed_amount)>0 && amount>parseMoneyInput(req.body.disputed_amount))) return res.status(400).send("A linked job, positive refund amount and complaint reason are required.");
+      const by=currentAgentName(req);
+      const client=await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const job=(await client.query("SELECT * FROM jobs WHERE id=$1 FOR UPDATE",[jobId])).rows[0];
+        if(!job) {await client.query("ROLLBACK");return res.status(404).send("Job not found.");}
+        const existing=await client.query("SELECT id FROM disputes WHERE job_id=$1 AND refund_requested_at IS NOT NULL AND refund_rejected_at IS NULL AND refund_completed_at IS NULL",[jobId]);
+        if(existing.rowCount) {await client.query("ROLLBACK");return res.status(409).send("An active refund request already exists. Check Refund Management.");}
+        const result=await client.query(`INSERT INTO disputes(job_id,customer_name,customer_phone,technician_id,complaint_type,disputed_amount,refund_amount,refund_original_requested_amount,complaint_summary,resolution_type,status,created_by,updated_by,refund_requested_at,refund_requested_by,refund_request_note,chargeback,resolution_notes)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$7,$8,'partial_refund','refund_requested',$9,$9,NOW(),$9,$8,$10,$11) RETURNING id`,[jobId,job.customer_name,job.customer_phone,job.assigned_technician_id,String(req.body.complaint_type||''),parseMoneyInput(req.body.disputed_amount),amount,reason,by,req.body.chargeback==="true",String(req.body.resolution_notes||"")]);
+        await client.query("INSERT INTO dispute_refund_audit_log(dispute_id,action_type,details,changed_by,created_at) VALUES($1,'Refund requested',$2,$3,NOW())",[result.rows[0].id,money(amount)+" requested · "+reason,by]);
+        await client.query("COMMIT");
+        return res.redirect("/refunds");
+      } catch(e) {await client.query("ROLLBACK").catch(()=>{});throw e;} finally {client.release();}
+    }
     if (id && controlledRefundStatuses.includes(status)) {
       const current = (await pool.query(`SELECT status FROM disputes WHERE id=$1`, [id])).rows[0];
       if (current && !controlledRefundStatuses.includes(current.status)) status = current.status || "open_dispute";
@@ -21673,7 +21730,7 @@ app.post("/disputes/save", async (req, res) => {
           updated_by = $13,
           updated_at = NOW(),
           resolved_at = CASE WHEN $9 IN ('resolved', 'rejected', 'refund_processed') THEN COALESCE(resolved_at, NOW()) ELSE NULL END
-        WHERE id = $14
+        WHERE id = $14 AND refund_requested_at IS NULL
       `, [...values, id]);
       res.redirect(`/disputes/${id}`);
       return;
