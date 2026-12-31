@@ -2798,6 +2798,7 @@ function nav(req) {
         ${isAdmin ? `
           <div class="sidebar-label section-label">Admin</div>
           <a class="side-link${active("/admin")}" href="/admin/users"><span class="side-dot dot-red"></span><span>Admin Manager</span></a>
+          <a class="side-link${active("/admin/dropbox")}" href="/admin/dropbox"><span class="side-dot dot-blue"></span><span>Dropbox job photos</span></a>
           <a class="side-link${active("/admin/yay-caller-ids")}" href="/admin/yay-caller-ids"><span class="side-dot dot-blue"></span><span>Yay SMS setup</span></a>
         ` : ""}
       </nav>
@@ -3534,6 +3535,17 @@ async function initDb() {
   await pool.query(`ALTER TABLE job_evidence_links ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP;`);
   await pool.query(`CREATE INDEX IF NOT EXISTS job_evidence_links_job_idx ON job_evidence_links (job_id, added_at DESC);`);
   await pool.query(`CREATE INDEX IF NOT EXISTS job_evidence_links_archive_idx ON job_evidence_links (archived, added_at);`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS dropbox_photo_connection (
+    singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK(singleton), account_id TEXT NOT NULL,
+    refresh_cipher TEXT NOT NULL, connected_by TEXT NOT NULL, connected_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS dropbox_job_photos (
+    id BIGSERIAL PRIMARY KEY, job_id INTEGER NOT NULL, kind TEXT NOT NULL, content_sha256 TEXT NOT NULL,
+    dropbox_file_id TEXT NOT NULL, dropbox_path TEXT NOT NULL, file_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL, byte_size INTEGER NOT NULL, uploaded_by TEXT NOT NULL,
+    uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), UNIQUE(job_id,kind,content_sha256)
+  );`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS dropbox_job_photos_job_idx ON dropbox_job_photos(job_id,uploaded_at DESC);`);
 
 
   await pool.query(`
@@ -13421,7 +13433,7 @@ app.get("/jobs/:id/edit", async (req, res) => {
 
               <div class="control-card">
                 <h2>Job documents / evidence</h2>
-                <p class="muted-note">Use the shared Dropbox filing folder first, then paste the job-specific Dropbox folder or file link here.</p>
+                <p><a class="button green" href="/jobs/${job.id}/photos">View uploaded job photos</a></p><p class="muted-note">Existing manually filed evidence links remain available below.</p>
                 ${renderMainEvidenceFolderLink()}
                 <form method="POST" action="/jobs/${job.id}/evidence" class="quick-form">
                   <label>Evidence type</label>
@@ -15448,7 +15460,7 @@ app.get('/tech-workspace/service-worker.js', (req, res) => {
   res.setHeader('Service-Worker-Allowed', '/tech-workspace/');
   res.setHeader('Cache-Control', 'no-cache');
   res.send(`
-    const CACHE = 'tech-workspace-v1';
+    const CACHE = 'tech-workspace-v2';
     const APP_SHELL = [
       '/tech-workspace',
       '/tech-workspace/manifest.webmanifest',
@@ -15480,6 +15492,7 @@ app.get('/tech-workspace/service-worker.js', (req, res) => {
 
       const url = new URL(request.url);
       if (url.origin !== self.location.origin || !url.pathname.startsWith('/tech-workspace')) return;
+      if (url.pathname.includes('/photos')) return;
 
       // Technician data is live and sensitive: always prefer the network.
       // Cached shell is only a fallback if the device temporarily loses connection.
@@ -16907,7 +16920,7 @@ async function techTrainingPage(req,res) {
       ["Customer phone unavailable",["If the customer's phone is flat, unavailable or has no signal, choose the alternative verification option, even after an SMS has been sent. Your closing details stay locked.","Record why SMS cannot be used and physically check the customer's photo ID as prompted. Do not photograph the ID unless the office explicitly requires it.","Hand your device to the customer to review the amount and sign. If you cannot complete the identity check, contact dispatch."]],
       ["Take payment",["Record only money actually received. If the customer uses two payment methods, enter both amounts.","Use the existing Stripe payment link if needed. Do not mark a payment received until it is confirmed.","Do not mark a job fully paid if a balance remains. Leave it for the office to follow up."]],
       ["Submit a closing",["Confirm the final job value, materials, actual payment and invoice details.","Complete the customer confirmation when required. Check notes and evidence before submitting.","Use the WhatsApp closing output if the dispatch team still requires it. Do not submit a closing twice."]],
-      ["Job photos and documents",["Take the required photos of the completed work and relevant evidence.","Send documents and photos to the office in the agreed way so they can be filed.","Do not include unnecessary customer personal information."]],
+      ["Job photos and documents",["From your job, select Job photos. Choose Before, After, Completed work or Other.","Take or select photos and tap Upload photos. Wait for confirmation that every photo has been saved to Dropbox.","The portal files photos automatically by the job visit month and postcode; no job ID or manual folder is needed.","If upload fails, retry the same photo or send it to dispatch. Do not include customer ID, payment card details or unnecessary personal information."]],
       ["Complaints and recalls",["Contact dispatch if a customer raises a complaint or requests a return visit.","Record the facts and follow office instructions. Do not promise or issue refunds yourself.","Review any dispute alert in More."]]
     ];
     res.send(technicianPortalShell("Training",`<div class="topbar"><div class="brand"><span class="brand-badge">24H</span><span>Training</span></div></div><div class="wrap">${technicianWorkspaceTabs(token,"training")}<h1>Quick guides</h1><p class="job-sub">Select a guide for instructions.</p>${guides.map(([title,steps])=>`<details class="tech-training-step"><summary>${escapeHtml(title)}</summary><ol>${steps.map(step=>`<li>${escapeHtml(step)}</li>`).join("")}</ol></details>`).join("")}</div>`));
@@ -17035,6 +17048,7 @@ app.get('/tech-workspace/:token', async (req, res) => {
         </div>
         <div class="tech-job-secondary">
           <a class="button dark" href="/tech-workspace/${escapeHtml(token)}/job/${job.id}/invoice/new">Create invoice</a>
+          <a class="button dark" href="/tech-workspace/${escapeHtml(token)}/job/${job.id}/photos">Job photos</a>
           ${job.onsite_at ? "" : `<a class="button dark" href="/tech-workspace/${escapeHtml(token)}/job/${job.id}/close">Close job</a>`}
         </div>
       </div>
@@ -18347,7 +18361,7 @@ app.get('/tech-workspace/:token/job/:id/close', async (req, res) => {
             </div>
             <div class="panel" style="margin-top:14px; background:#f8fafc; color:#111827;">
               <h3 style="margin-top:0;">Job documents / evidence</h3>
-              <p class="job-sub">The office will file photos, invoices and proof in Dropbox after the job. Please send any job photos/evidence to the office in the usual way.</p>
+              <p class="job-sub">Upload relevant job photos directly to Dropbox and wait for confirmation. If Dropbox is unavailable, send the evidence to the office as usual.</p><a class="button dark" href="/tech-workspace/${escapeHtml(token)}/job/${job.id}/photos" target="_blank" rel="noopener noreferrer">Upload job photos (opens separately)</a>
             </div>
             <br>
             <div style="margin:16px 0;padding:14px;border:1px solid #dbe3ec;border-radius:14px;background:#f8fafc;">
@@ -22006,6 +22020,247 @@ app.get("/debug", async (req, res) => {
     console.error("Debug error:", error);
     res.status(500).send("Debug error. Check Render logs.");
   }
+});
+
+// Dropbox job photo integration. Credentials stay in Render; only encrypted refresh token and metadata are stored.
+const dropboxOrigin = 'https://yay-wallboard.onrender.com';
+const dropboxRedirect = dropboxOrigin + '/admin/dropbox/callback';
+const dropboxScopes = ['files.metadata.read','files.content.read','files.content.write'];
+const dropboxPhotoKinds = ['Before','After','Completed work','Other'];
+const dropboxMaxBytes = 10 * 1024 * 1024;
+function dropboxConfigured() { return !!(process.env.DROPBOX_APP_KEY && process.env.DROPBOX_APP_SECRET); }
+function dropboxSealKey() {
+  if (!dropboxConfigured()) throw Error('Dropbox configuration missing');
+  return crypto.createHash('sha256').update('24H Dropbox refresh token v1\0'+process.env.DROPBOX_APP_SECRET).digest();
+}
+function dropboxEncrypt(value) {
+  const iv=crypto.randomBytes(12), cipher=crypto.createCipheriv('aes-256-gcm',dropboxSealKey(),iv);
+  const bytes=Buffer.concat([cipher.update(value,'utf8'),cipher.final()]);
+  return [iv,cipher.getAuthTag(),bytes].map(b=>b.toString('base64url')).join('.');
+}
+function dropboxDecrypt(value) {
+  const [iv,tag,data]=String(value).split('.').map(v=>Buffer.from(v,'base64url'));
+  const d=crypto.createDecipheriv('aes-256-gcm',dropboxSealKey(),iv); d.setAuthTag(tag);
+  return Buffer.concat([d.update(data),d.final()]).toString('utf8');
+}
+function dropboxEqual(a,b) {
+  const x=Buffer.from(String(a||'')),y=Buffer.from(String(b||''));
+  return x.length===y.length && crypto.timingSafeEqual(x,y);
+}
+function dropboxSign(payload) { return crypto.createHmac('sha256',dropboxSealKey()).update(payload).digest('hex'); }
+function dropboxStateCookie(res,value,maxAge=600) {
+  res.setHeader('Set-Cookie','dropbox_oauth_state='+encodeURIComponent(value)+'; Path=/admin/dropbox; Secure; HttpOnly; SameSite=Lax; Max-Age='+maxAge);
+}
+async function dropboxOfficeUser(req,adminOnly=false) {
+  const user=(await pool.query('SELECT name,role FROM app_users WHERE name=$1 AND active=TRUE',[currentAgentName(req)])).rows[0];
+  return user && (adminOnly ? user.role==='admin' && currentUserRole(req)==='admin' : ['admin','manager','dispatcher'].includes(user.role));
+}
+async function dropboxConnection() {
+  return (await pool.query('SELECT account_id,refresh_cipher,connected_by,connected_at FROM dropbox_photo_connection WHERE singleton=TRUE')).rows[0]||null;
+}
+async function dropboxToken(params) {
+  const body=new URLSearchParams({...params,client_id:process.env.DROPBOX_APP_KEY,client_secret:process.env.DROPBOX_APP_SECRET});
+  const response=await fetch('https://api.dropboxapi.com/oauth2/token',{method:'POST',body,timeout:20000,redirect:'error'});
+  if(!response.ok) throw Error('Dropbox authorization failed ('+response.status+')');
+  const data=await response.json(); if(!data.access_token) throw Error('Dropbox access unavailable');
+  return data;
+}
+async function dropboxAccess() {
+  if(!dropboxConfigured()) throw Error('Dropbox configuration missing');
+  const conn=await dropboxConnection();
+  if(!conn) throw Error('Dropbox not authorized');
+  return (await dropboxToken({grant_type:'refresh_token',refresh_token:dropboxDecrypt(conn.refresh_cipher)})).access_token;
+}
+async function dropboxRpc(token,endpoint,args) {
+  return fetch('https://api.dropboxapi.com/2/files/'+endpoint,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(args),timeout:20000,redirect:'error'});
+}
+async function dropboxVerify(token) {
+  const r=await dropboxRpc(token,'list_folder',{path:'',limit:1});
+  if(!r.ok) throw Error('Dropbox connection check failed ('+r.status+')');
+}
+function dropboxOfficePage(req,title,body) {
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title><style>${sharedStyles()}</style></head><body>${nav(req)}<div class="wrap"><h1>${escapeHtml(title)}</h1><div class="panel">${body}</div></div></body></html>`;
+}
+app.get('/admin/dropbox',async(req,res)=>{
+  res.setHeader('Cache-Control','no-store');
+  try {
+    if(!await dropboxOfficeUser(req,true))return res.status(403).send('Admin access required.');
+    const conn=await dropboxConnection(),configured=dropboxConfigured(); let verified=false;
+    if(conn&&configured){try{await dropboxVerify(await dropboxAccess());verified=true;}catch(_){}}
+    const status=verified?'Connected — Dropbox verified':conn?'Connection needs attention':configured?'Ready to connect':'Dropbox credentials not configured';
+    res.send(dropboxOfficePage(req,'Dropbox job photos',`<h2>${escapeHtml(status)}</h2>
+      <p>Photos are filed automatically in the dedicated 24H Locksmith Job Evidence app folder: year → month → postcode.</p>
+      ${conn?`<p>Last authorised by ${escapeHtml(conn.connected_by||'Admin')} on ${escapeHtml(formatDateTime(conn.connected_at))}.</p>`:''}
+      ${configured?`<form method="POST" action="/admin/dropbox/connect"><button type="submit">${conn?'Re-authorise the same Dropbox account':'Connect Dropbox'}</button></form><p class="muted-note">Use the company Dropbox account that owns this app. An existing account cannot be silently replaced.</p>`:'<p>Set DROPBOX_APP_KEY and DROPBOX_APP_SECRET in Render, then deploy.</p>'}
+      ${req.query.connected==='1'&&verified?'<p>Authorisation successful.</p>':''}`));
+  }catch(_){res.status(500).send('Unable to check Dropbox connection.');}
+});
+app.post('/admin/dropbox/connect',async(req,res)=>{
+  res.setHeader('Cache-Control','no-store');
+  try{
+    if(!await dropboxOfficeUser(req,true))return res.status(403).send('Admin access required.');
+    if(req.headers.origin!==dropboxOrigin)return res.status(403).send('Open Dropbox setup from the portal.');
+    if(!dropboxConfigured())return res.status(503).send('Dropbox credentials not configured.');
+    const state=crypto.randomBytes(32).toString('base64url'),verifier=crypto.randomBytes(48).toString('base64url');
+    const challenge=crypto.createHash('sha256').update(verifier).digest('base64url');
+    const session=readSession(req);
+    const payload=Buffer.from(JSON.stringify({state,verifier,expires:Date.now()+600000,agent:session.agentName,session:session.createdAt})).toString('base64url');
+    dropboxStateCookie(res,payload+'.'+dropboxSign(payload));
+    const q=new URLSearchParams({client_id:process.env.DROPBOX_APP_KEY,response_type:'code',redirect_uri:dropboxRedirect,token_access_type:'offline',state,code_challenge:challenge,code_challenge_method:'S256',scope:dropboxScopes.join(' ')});
+    res.redirect('https://www.dropbox.com/oauth2/authorize?'+q.toString());
+  }catch(_){res.status(500).send('Unable to start Dropbox authorisation.');}
+});
+app.get('/admin/dropbox/callback',async(req,res)=>{
+  res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');
+  try{
+    if(!await dropboxOfficeUser(req,true))return res.status(403).send('Admin access required.');
+    const raw=String(parseCookies(req).dropbox_oauth_state||''),[payload,sig]=raw.split('.');
+    dropboxStateCookie(res,'',0);
+    if(!payload||!sig||!dropboxEqual(sig,dropboxSign(payload)))return res.status(400).send('Authorisation expired. Return to Dropbox setup and start again.');
+    const s=JSON.parse(Buffer.from(payload,'base64url').toString('utf8')),session=readSession(req);
+    if(s.expires<Date.now()||s.agent!==session.agentName||s.session!==session.createdAt||!dropboxEqual(s.state,req.query.state)||typeof req.query.code!=='string')return res.status(400).send('Authorisation was cancelled or expired. Return to Dropbox setup.');
+    const t=await dropboxToken({grant_type:'authorization_code',code:req.query.code,redirect_uri:dropboxRedirect,code_verifier:s.verifier});
+    if(!t.refresh_token||!t.account_id||!dropboxScopes.every(scope=>String(t.scope||'').split(' ').includes(scope)))return res.status(400).send('Required Dropbox permissions were not granted. Check app permissions and try again.');
+    await dropboxVerify(t.access_token);
+    const result=await pool.query(`INSERT INTO dropbox_photo_connection(singleton,account_id,refresh_cipher,connected_by,connected_at) VALUES(TRUE,$1,$2,$3,NOW())
+      ON CONFLICT(singleton) DO UPDATE SET refresh_cipher=EXCLUDED.refresh_cipher,connected_by=EXCLUDED.connected_by,connected_at=NOW()
+      WHERE dropbox_photo_connection.account_id=EXCLUDED.account_id RETURNING account_id`,[t.account_id,dropboxEncrypt(t.refresh_token),currentAgentName(req)]);
+    if(!result.rows.length)return res.status(409).send('A different Dropbox account is already connected. Sign in to the original company account.');
+    res.redirect('/admin/dropbox?connected=1');
+  }catch(_){res.status(502).send('Dropbox authorisation could not be completed. Return to /admin/dropbox and try again.');}
+});
+function dropboxPhotoType(b) {
+  if(!Buffer.isBuffer(b)||b.length<12||b.length>dropboxMaxBytes)return null;
+  if(b[0]===255&&b[1]===216&&b[2]===255&&b[b.length-2]===255&&b[b.length-1]===217)return {ext:'jpg',mime:'image/jpeg'};
+  if(b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))return {ext:'png',mime:'image/png'};
+  if(b.toString('ascii',0,4)==='RIFF'&&b.toString('ascii',8,12)==='WEBP')return {ext:'webp',mime:'image/webp'};
+  if(b.toString('ascii',4,8)==='ftyp'&&['heic','heix','hevc','hevx','mif1','msf1'].includes(b.toString('ascii',8,12)))return {ext:'heic',mime:'image/heic'};
+  return null;
+}
+function dropboxPhotoFolder(job) {
+  const pc=compactPostcode(job.postcode);
+  if(!/^(?:GIR0AA|[A-Z]{1,2}[0-9][0-9A-Z]?[0-9][A-Z]{2})$/.test(pc))throw Error('Valid job postcode required');
+  const d=new Date(job.onsite_at||job.scheduled_at||job.created_at);
+  if(!Number.isFinite(d.getTime()))throw Error('Job visit date required');
+  const fmt=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',year:'numeric',month:'long',day:'2-digit'});
+  const p=Object.fromEntries(fmt.formatToParts(d).map(x=>[x.type,x.value]));
+  return '/'+p.year+'/'+p.month+'/'+pc.slice(0,-3)+' '+pc.slice(-3);
+}
+async function dropboxEnsureFolder(token,path) {
+  const parts=path.split('/').filter(Boolean);let current='';
+  for(const part of parts){
+    current+='/'+part;
+    const r=await dropboxRpc(token,'create_folder_v2',{path:current,autorename:false});
+    if(r.ok)continue;
+    if(r.status===409){const j=await r.json();if(j?.error?.path?.conflict?.['.tag']==='folder')continue;}
+    throw Error('Dropbox folder creation failed ('+r.status+')');
+  }
+}
+async function dropboxUpload(token,path,body) {
+  const r=await fetch('https://content.dropboxapi.com/2/files/upload',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/octet-stream','Dropbox-API-Arg':JSON.stringify({path,mode:'overwrite',autorename:false,mute:true,strict_conflict:true})},body,timeout:45000,redirect:'error'});
+  if(!r.ok)throw Error('Dropbox upload failed ('+r.status+')');
+  const data=await r.json();
+  if(!data.id||Number(data.size)!==body.length)throw Error('Dropbox upload not confirmed');
+  return data;
+}
+async function dropboxPhotoRows(jobId){return (await pool.query('SELECT id,kind,file_name,uploaded_by,uploaded_at,byte_size FROM dropbox_job_photos WHERE job_id=$1 ORDER BY uploaded_at DESC,id DESC',[jobId])).rows;}
+function dropboxPhotoList(rows,officeJobId=null){
+  return rows.length?`<ul>${rows.map(r=>`<li><strong>${escapeHtml(r.kind)}</strong> · ${escapeHtml(r.file_name)}<br><span class="muted-note">${escapeHtml(formatDateTime(r.uploaded_at))} · ${escapeHtml(r.uploaded_by||'Technician')}</span>${officeJobId?` · <a href="/jobs/${Number(officeJobId)}/photos/${Number(r.id)}/download">Download photo</a>`:''}</li>`).join('')}</ul>`:'<p>No photos uploaded yet.</p>';
+}
+async function dropboxTechJob(req) {
+  const token=req.params.token,id=Number(req.params.id);
+  if(!Number.isSafeInteger(id)||id<1||!isTechnicianWorkspaceLoggedIn(req,token))return null;
+  const {tech,job}=await technicianJobForInvoice(token,id);
+  // Photo evidence access requires the actual assigned technician, not a name match.
+  return tech&&job&&Number(job.assigned_technician_id)===Number(tech.id)?{tech,job}:null;
+}
+app.get('/tech-workspace/:token/job/:id/photos',async(req,res)=>{
+  res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');
+  try{
+    const token=req.params.token;
+    if(!isTechnicianWorkspaceLoggedIn(req,token)){
+      const tech=await getTechnicianByToken(token);
+      return tech?res.send(technicianLoginPage(token,tech)):res.status(404).send('Invalid technician link.');
+    }
+    const p=await dropboxTechJob(req);if(!p)return res.status(403).send('Job not assigned to you.');
+    const {tech,job}=p,base='/tech-workspace/'+encodeURIComponent(token),rows=await dropboxPhotoRows(job.id);
+    let folder='';try{folder=dropboxPhotoFolder(job);}catch(_){}
+    const ready=!!(dropboxConfigured()&&await dropboxConnection()&&folder);
+    res.send(technicianPortalShell('Job photos',`<div class="topbar"><div class="brand"><span class="brand-badge">24H</span><span>Job photos</span></div><a class="button dark" href="${escapeHtml(base)}">Back to jobs</a></div><div class="wrap">
+      <div class="panel"><h1>Upload job photos</h1><p class="job-sub">${escapeHtml(job.postcode||'No postcode')} · ${escapeHtml(job.job_type||'Job')}</p>
+      ${ready?`<p>Photos are uploaded directly to Dropbox. Wait for confirmation before leaving this page.</p><p class="job-sub">Filing: ${escapeHtml(folder.slice(1))}</p>
+      <label for="photoKind">Photo type</label><select id="photoKind">${dropboxPhotoKinds.map(k=>`<option>${escapeHtml(k)}</option>`).join('')}</select>
+      <label for="photoFiles">Choose photos or take a photo</label><input id="photoFiles" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" multiple>
+      <p class="job-sub">Up to 10 MB per photo. Only include relevant job evidence, not customer ID or payment card details.</p>
+      <button id="photoUpload" class="button green" type="button">Upload photos</button><div id="photoResults" role="status" aria-live="polite"></div>`:`<p>${folder?'Dropbox is not connected yet. Send photos to the office in the usual way.':'Ask the office to correct the job postcode or visit date before uploading.'}</p>`}
+      <h2>Uploaded photos (${rows.length})</h2>${dropboxPhotoList(rows)}</div></div>
+      ${ready?`<script>
+      const btn=document.getElementById('photoUpload'),input=document.getElementById('photoFiles'),kind=document.getElementById('photoKind'),results=document.getElementById('photoResults');
+      btn.addEventListener('click',async()=>{const files=Array.from(input.files||[]);if(!files.length){results.textContent='Choose at least one photo.';return;}btn.disabled=true;input.disabled=true;kind.disabled=true;const category=kind.value;let failed=0;results.textContent='';
+      for(const file of files){const line=document.createElement('p');results.appendChild(line);line.textContent=file.name+': uploading…';try{if(file.size>10485760)throw Error('Photo exceeds 10 MB.');const r=await fetch(location.pathname+'/upload?kind='+encodeURIComponent(category),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file,credentials:'same-origin',cache:'no-store'});const d=await r.json();if(!r.ok||!d.ok)throw Error(d.message||'Upload not confirmed');line.textContent=file.name+': saved to Dropbox ✓';}catch(e){failed++;line.textContent=file.name+': '+(e.message||'Upload failed')+' — retry or send to office.';}}
+      btn.disabled=false;input.disabled=false;kind.disabled=false;if(!failed){const p=document.createElement('p');p.textContent='All selected photos confirmed. You can return to your job.';results.appendChild(p);input.value='';}else{const p=document.createElement('p');p.textContent='Some photos were not confirmed. Retrying the same selection will not create duplicates.';results.appendChild(p);}});
+      </script>`:''}`));
+  }catch(_){res.status(500).send('Unable to open job photos.');}
+});
+let dropboxUploadsInFlight=0;
+async function dropboxUploadGate(req,res,next) {
+  res.setHeader('Cache-Control','no-store');
+  try{
+    if(req.headers.origin!==dropboxOrigin)return res.status(403).json({message:'Open the job in your technician workspace.'});
+    const p=await dropboxTechJob(req);if(!p)return res.status(403).json({message:'Job not assigned to you or PIN session expired.'});
+    if(!dropboxPhotoKinds.includes(req.query.kind))return res.status(400).json({message:'Choose a photo type.'});
+    if(!dropboxConfigured()||!await dropboxConnection())return res.status(503).json({message:'Dropbox is not connected.'});
+    try{req.dropboxFolder=dropboxPhotoFolder(p.job);}catch(_){return res.status(400).json({message:'Ask the office to correct the job postcode or visit date.'});}
+    if(!req.is('application/octet-stream'))return res.status(415).json({message:'Unsupported upload.'});
+    if(dropboxUploadsInFlight>=3)return res.status(429).json({message:'Uploads are busy. Try again shortly.'});
+    dropboxUploadsInFlight++;let released=false;const release=()=>{if(!released){released=true;dropboxUploadsInFlight--;}};
+    res.once('finish',release);res.once('close',release);req.dropboxJob=p;next();
+  }catch(_){res.status(503).json({message:'Unable to start upload. Please try again.'});}
+}
+const dropboxRawUpload=express.raw({type:'application/octet-stream',limit:dropboxMaxBytes});
+app.post('/tech-workspace/:token/job/:id/photos/upload',dropboxUploadGate,(req,res,next)=>{
+  dropboxRawUpload(req,res,err=>err?res.status(err.type==='entity.too.large'?413:400).json({message:'Photo too large or upload interrupted. Maximum 10 MB.'}):next());
+},async(req,res)=>{
+  try{
+    const type=dropboxPhotoType(req.body);
+    if(!type)return res.status(415).json({message:'Choose a JPEG, PNG, WebP or HEIC photo up to 10 MB.'});
+    // Re-check assignment after receiving the body.
+    const p=await dropboxTechJob(req);if(!p)return res.status(403).json({message:'Job assignment changed.'});
+    const {job,tech}=p,kind=req.query.kind,folder=dropboxPhotoFolder(job);
+    if(folder!==req.dropboxFolder)return res.status(409).json({message:'Job details changed. Reopen the job photos page.'});
+    const hash=crypto.createHash('sha256').update(req.body).digest('hex');
+    const prior=(await pool.query('SELECT id FROM dropbox_job_photos WHERE job_id=$1 AND kind=$2 AND content_sha256=$3',[job.id,kind,hash])).rows[0];
+    if(prior)return res.json({ok:true,duplicate:true});
+    const name=kind.replace(/ /g,'_')+'_'+Number(job.id)+'_'+hash+'.'+type.ext,path=folder+'/'+name;
+    const token=await dropboxAccess();await dropboxEnsureFolder(token,folder);const uploaded=await dropboxUpload(token,path,req.body);
+    await pool.query(`INSERT INTO dropbox_job_photos(job_id,kind,content_sha256,dropbox_file_id,dropbox_path,file_name,mime_type,byte_size,uploaded_by,uploaded_at)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW()) ON CONFLICT(job_id,kind,content_sha256) DO NOTHING`,[job.id,kind,hash,uploaded.id,path,name,type.mime,req.body.length,tech.name]);
+    res.json({ok:true});
+  }catch(_){res.status(502).json({message:'Upload not confirmed. Retry the same photo or send it to the office.'});}
+});
+app.get('/jobs/:id/photos',async(req,res)=>{
+  res.setHeader('Cache-Control','no-store');
+  try{
+    if(!await dropboxOfficeUser(req))return res.status(403).send('Office access required.');
+    const job=(await pool.query('SELECT id,postcode,job_number FROM jobs WHERE id=$1',[Number(req.params.id)])).rows[0];
+    if(!job)return res.status(404).send('Job not found.');
+    const rows=await dropboxPhotoRows(job.id);
+    res.send(dropboxOfficePage(req,'Job photos',`<p>${escapeHtml(job.postcode||'')} · ${escapeHtml(job.job_number||'')}</p><a class="button" href="/jobs/${job.id}/edit">Back to job</a><h2>Photos in Dropbox (${rows.length})</h2>${dropboxPhotoList(rows,job.id)}`));
+  }catch(_){res.status(500).send('Unable to load job photos.');}
+});
+app.get('/jobs/:id/photos/:photoId/download',async(req,res)=>{
+  res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');
+  try{
+    if(!await dropboxOfficeUser(req))return res.status(403).send('Office access required.');
+    const row=(await pool.query('SELECT p.* FROM dropbox_job_photos p JOIN jobs j ON j.id=p.job_id WHERE p.job_id=$1 AND p.id=$2',[Number(req.params.id),Number(req.params.photoId)])).rows[0];
+    if(!row)return res.status(404).send('Photo not found.');
+    const token=await dropboxAccess();
+    const r=await fetch('https://content.dropboxapi.com/2/files/download',{method:'POST',headers:{Authorization:'Bearer '+token,'Dropbox-API-Arg':JSON.stringify({path:row.dropbox_file_id})},size:dropboxMaxBytes,timeout:45000,redirect:'error'});
+    if(!r.ok)return res.status(502).send('Dropbox photo could not be retrieved.');
+    const b=await r.buffer(),type=dropboxPhotoType(b);
+    if(!type||crypto.createHash('sha256').update(b).digest('hex')!==row.content_sha256)return res.status(409).send('Dropbox photo differs from the original upload. Check the file in Dropbox.');
+    res.setHeader('Content-Type',type.mime);res.setHeader('Content-Disposition','attachment; filename="'+String(row.file_name).replace(/[^A-Za-z0-9_.-]/g,'_')+'"');res.send(b);
+  }catch(_){res.status(502).send('Unable to retrieve photo from Dropbox.');}
 });
 
 initDb()
