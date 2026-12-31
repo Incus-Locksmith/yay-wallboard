@@ -8171,7 +8171,16 @@ async function managementPeriodSummary(start, end) {
       COUNT(*) FILTER (WHERE created_at >= $1 AND created_at < $2)::int AS disputes_created,
       COUNT(*) FILTER (WHERE status NOT IN ('resolved', 'rejected', 'refund_processed'))::int AS open_disputes,
       COALESCE(SUM(COALESCE(disputed_amount, 0)) FILTER (WHERE created_at >= $1 AND created_at < $2), 0)::numeric AS disputed_amount,
-      COALESCE(SUM(COALESCE(refund_amount, 0)) FILTER (WHERE created_at >= $1 AND created_at < $2), 0)::numeric AS refund_amount
+      COALESCE(SUM(COALESCE(refund_amount, 0)) FILTER (WHERE created_at >= $1 AND created_at < $2), 0)::numeric AS refund_amount,
+      COUNT(*) FILTER (WHERE refund_requested_at >= $1 AND refund_requested_at < $2)::int AS refund_requests,
+      COUNT(*) FILTER (WHERE refund_requested_at >= $1 AND refund_requested_at < $2 AND refund_approved_at IS NULL AND refund_rejected_at IS NULL AND refund_completed_at IS NULL)::int AS refund_pending_approval,
+      COALESCE(SUM(refund_amount) FILTER (WHERE refund_requested_at >= $1 AND refund_requested_at < $2 AND refund_approved_at IS NULL AND refund_rejected_at IS NULL AND refund_completed_at IS NULL),0)::numeric AS refund_pending_value,
+      COUNT(*) FILTER (WHERE refund_approved_at >= $1 AND refund_approved_at < $2 AND refund_rejected_at IS NULL AND refund_completed_at IS NULL)::int AS refund_pending_completion,
+      COALESCE(SUM(refund_amount) FILTER (WHERE refund_approved_at >= $1 AND refund_approved_at < $2 AND refund_rejected_at IS NULL AND refund_completed_at IS NULL),0)::numeric AS refund_pending_completion_value,
+      COUNT(*) FILTER (WHERE refund_rejected_at >= $1 AND refund_rejected_at < $2)::int AS refund_declined,
+      COUNT(*) FILTER (WHERE refund_completed_at >= $1 AND refund_completed_at < $2)::int AS refund_completed_count,
+      COALESCE(SUM(refund_amount) FILTER (WHERE refund_completed_at >= $1 AND refund_completed_at < $2),0)::numeric AS refund_completed_value,
+      COUNT(*) FILTER (WHERE refund_completed_at >= $1 AND refund_completed_at < $2 AND refund_amount IS NULL)::int AS refund_completed_missing_value
     FROM disputes
   `, [start, end]);
 
@@ -8678,6 +8687,111 @@ app.post("/jobs/:id/payment-chase/close", async (req, res) => {
   }
 });
 
+function reportsVisualStyles(){return `
+.pillar-nav{display:flex;gap:10px;flex-wrap:wrap;margin:20px 0}.pillar-nav a{background:#fff;border:1px solid #dfe5e9;padding:10px 16px;border-radius:8px;color:#213247;text-decoration:none;font-weight:700}
+.pillar{--pillar:#168451;border:1px solid #dfe5e9;border-top:5px solid var(--pillar);padding:20px;border-radius:13px;margin:20px 0;background:#f7f9fa;scroll-margin-top:16px}
+.speed-pillar{--pillar:#3976a8}.quality-pillar{--pillar:#8055a8}.pillar-heading{margin:0 0 16px;color:var(--pillar);font-size:23px}.pillar .metric-grid{margin:0 0 12px}.pillar .report-visual-col-fill{background:var(--pillar)}.pillar .report-visual-grid{margin:14px 0}.pillar .report-visual-note{margin-top:12px}.pillar .page-actions{margin-top:12px}
+@media(max-width:600px){.pillar{padding:12px}.pillar-nav a{flex:1;text-align:center;padding:9px 5px}}
+
+.report-visual-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:18px 0}
+.report-visual-card{min-width:0;padding:20px;border:1px solid #e3e8ec;border-radius:16px;background:#fff;box-shadow:0 2px 6px #26323a09}
+.report-visual-card h2{font-size:18px;margin:0 0 5px}
+.report-visual-note{font-size:12px;color:#64748b;line-height:1.55;margin:0 0 18px}
+.report-visual-row{margin:0 0 13px}.report-visual-row:last-child{margin-bottom:0}
+.report-visual-label{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:13px;font-weight:600;margin-bottom:6px;overflow-wrap:anywhere}
+.report-visual-label strong{white-space:nowrap;font-variant-numeric:tabular-nums}
+.report-visual-track{height:10px;background:#e8edf0;border-radius:4px;overflow:hidden}
+.report-visual-bar{height:100%;border-radius:4px;background:#168451}.report-visual-bar.blue{background:#3976a8}.report-visual-bar.amber{background:#bd8125}.report-visual-bar.red{background:#c25142}.report-visual-bar.slate{background:#64748b}
+.report-visual-trend{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(65px,1fr);align-items:end;gap:12px;min-height:180px;overflow-x:auto;padding:5px 0 4px}
+.report-visual-col{text-align:center;min-width:0}.report-visual-col-value{font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;margin-bottom:4px}
+.report-visual-col-track{height:130px;display:flex;align-items:end;justify-content:center;border-bottom:1px solid #dfe5e9}.report-visual-col-fill{width:62%;max-width:48px;background:#168451;border-radius:5px 5px 0 0}
+.report-visual-col-label{font-size:11px;color:#64748b;margin-top:7px;line-height:1.4}.report-visual-empty{color:#64748b;font-size:13px;padding:12px 0}
+.report-visual-section{font-size:21px;margin:28px 0 4px}.report-visual-banner{border:1px solid #e4d7b1;background:#fffcf2;padding:12px 16px;border-radius:10px;color:#675126;font-size:13px;line-height:1.5;margin:12px 0}
+.report-visual-table{overflow-x:auto}.report-visual-table table{min-width:760px}
+@media(max-width:1100px){.report-visual-grid{grid-template-columns:1fr}}
+@media(max-width:600px){.report-visual-card{padding:14px}.report-visual-trend{gap:7px}.report-visual-label{font-size:12px}}
+@media print{.report-visual-card{break-inside:avoid;box-shadow:none}.report-visual-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+`;}
+
+function reportsVisualNumber(value){return Number.isFinite(Number(value))?Number(value):0;}
+
+function reportsVisualMoney(value){return new Intl.NumberFormat("en-GB",{style:"currency",currency:"GBP",maximumFractionDigits:2}).format(reportsVisualNumber(value));}
+
+function reportsVisualBars(title,note,items,formatter=reportsVisualNumber){
+const rows=items.map(x=>({...x,value:reportsVisualNumber(x.value)}));const max=Math.max(0,...rows.map(x=>Math.max(0,x.value)));const colors=new Set(["blue","amber","red","slate"]);
+return `<section class="report-visual-card"><h2>${escapeHtml(title)}</h2><p class="report-visual-note">${escapeHtml(note)}</p>${!rows.length?'<p class="report-visual-empty">No records for this period.</p>':rows.map(x=>`<div class="report-visual-row"><div class="report-visual-label"><span>${escapeHtml(x.label)}</span><strong>${escapeHtml(formatter(x.value))}</strong></div><div class="report-visual-track" aria-hidden="true"><div class="report-visual-bar ${colors.has(x.color)?x.color:""}" style="width:${max?Math.min(100,Math.max(0,x.value/max*100)).toFixed(2):0}%"></div></div></div>`).join("")}</section>`;
+}
+
+function reportsVisualTrend(title,note,rows,key,formatter=reportsVisualNumber){
+const items=rows.map(r=>({label:r.label,value:reportsVisualNumber((r.summary||{})[key])}));const max=Math.max(0,...items.map(x=>Math.max(0,x.value)));
+return `<section class="report-visual-card"><h2>${escapeHtml(title)}</h2><p class="report-visual-note">${escapeHtml(note)}</p>${!items.length?'<p class="report-visual-empty">No records for this period.</p>':`<div class="report-visual-trend">${items.map(x=>`<div class="report-visual-col" title="${escapeHtml(x.label+" · "+formatter(x.value))}"><div class="report-visual-col-value">${escapeHtml(formatter(x.value))}</div><div class="report-visual-col-track" aria-hidden="true"><div class="report-visual-col-fill" style="height:${max?Math.min(100,Math.max(0,x.value/max*100)).toFixed(2):0}%"></div></div><div class="report-visual-col-label">${escapeHtml(x.label)}</div></div>`).join("")}</div>`}</section>`;
+}
+
+function reportsVisualTop(rows,labelKey,valueKey,limit=8){
+const sorted=rows.map(r=>({label:r[labelKey]||"Unknown",value:reportsVisualNumber(r[valueKey])})).sort((a,b)=>b.value-a.value);const out=sorted.slice(0,limit);if(sorted.length>limit)out.push({label:"Other listed groups",value:sorted.slice(limit).reduce((a,r)=>a+r.value,0),color:"slate"});return out;
+}
+
+async function reportsVisualBreakdown(start,end) {
+  const result = await pool.query(`WITH booked AS (
+  SELECT COALESCE(NULLIF(TRIM(job_type),''),'Unknown') AS category,
+         COALESCE(NULLIF(TRIM(status),''),'Unknown') AS status
+  FROM jobs WHERE created_at >= $1 AND created_at < $2
+), closed AS (
+  SELECT LOWER(CONCAT_WS(' ',payment_method,payment_method_1,payment_method_2)) AS methods
+  FROM jobs WHERE closed_at >= $1 AND closed_at < $2
+), flags AS (
+  SELECT methods ~ 'card|stripe' AS card, methods ~ 'cash' AS cash,
+         methods ~ 'bank|bacs|transfer' AS bank, methods ~ 'cheque|check' AS cheque
+  FROM closed
+), payment AS (
+  SELECT CASE WHEN card::int+cash::int+bank::int+cheque::int>1 THEN 'Multiple methods'
+       WHEN card THEN 'Card' WHEN cash THEN 'Cash' WHEN bank THEN 'Bank transfer / BACS'
+       WHEN cheque THEN 'Cheque' ELSE 'Other / not recorded' END AS label FROM flags
+)
+SELECT 'category' AS kind,category AS label,COUNT(*)::int AS value FROM booked GROUP BY category
+UNION ALL SELECT 'status',status,COUNT(*)::int FROM booked GROUP BY status
+UNION ALL SELECT 'payment',label,COUNT(*)::int FROM payment GROUP BY label`, [start,end]);
+  return result.rows;
+}
+
+async function reportsVisualCancellations(start,end) {
+  const result = await pool.query(`SELECT COALESCE(t.name,'Unassigned') AS technician_name,
+   COUNT(*)::int AS total_cancels,
+   COUNT(*) FILTER (WHERE j.status='cancelled_onsite')::int AS onsite_cancels,
+   COUNT(*) FILTER (WHERE j.status='cancelled_before_arrival')::int AS not_onsite_cancels,
+   COUNT(*) FILTER (WHERE j.status='imported_cancelled')::int AS unknown_cancels
+ FROM jobs j LEFT JOIN technicians t ON t.id=j.assigned_technician_id
+ WHERE j.status IN ('cancelled_onsite','cancelled_before_arrival','imported_cancelled')
+ AND (CASE WHEN j.status='imported_cancelled' THEN j.created_at ELSE COALESCE(j.closed_at,j.updated_at,j.created_at) END)>=$1
+ AND (CASE WHEN j.status='imported_cancelled' THEN j.created_at ELSE COALESCE(j.closed_at,j.updated_at,j.created_at) END)<$2
+ GROUP BY 1 ORDER BY 2 DESC,1`,[start,end]);
+  return result.rows;
+}
+
+function reportsPillarDuration(value, count) {
+  if(Number(count||0)<5 || value===null || value===undefined || value==="" || !Number.isFinite(Number(value))) return "—";
+  const minutes=Math.max(0,Math.round(Number(value)));
+  return minutes>=60 ? Math.floor(minutes/60)+"h "+minutes%60+"m" : minutes+"m";
+}
+async function reportsPillarSpeed(start,end) {
+  const result=await pool.query(`WITH eligible AS (
+ SELECT created_at, closed_at, assigned_at, onsite_at
+ FROM jobs
+ WHERE closed_at >= $1 AND closed_at < $2
+ AND NOT COALESCE(is_imported,FALSE) AND COALESCE(imported_from,'')=''
+ AND status IN ('closed','fully_paid','sent_to_pm','awaiting_balance','awaiting_payment','disputed')
+ AND scheduled_at IS NULL AND UPPER(TRIM(COALESCE(job_type,''))) NOT LIKE '%RECALL%'
+), timing AS (
+ SELECT CASE WHEN closed_at>=created_at THEN EXTRACT(EPOCH FROM (closed_at-created_at))/60 END AS close_mins,
+ CASE WHEN assigned_at>=created_at AND assigned_at<=closed_at THEN EXTRACT(EPOCH FROM (assigned_at-created_at))/60 END AS assign_mins,
+ CASE WHEN onsite_at>=created_at AND onsite_at<=closed_at THEN EXTRACT(EPOCH FROM (onsite_at-created_at))/60 END AS onsite_mins
+ FROM eligible
+)
+SELECT COUNT(*)::int AS eligible_count,COUNT(close_mins)::int AS close_count,COUNT(assign_mins)::int AS assign_count,COUNT(onsite_mins)::int AS onsite_count,
+ AVG(close_mins) AS avg_close, percentile_cont(0.5) WITHIN GROUP (ORDER BY close_mins) AS median_close,
+ AVG(assign_mins) AS avg_assign, AVG(onsite_mins) AS avg_onsite FROM timing`,[start,end]);
+  return result.rows[0]||{};
+}
 app.get("/reports/management", async (req, res) => {
   try {
     const nowParts = londonDateParts();
@@ -8691,7 +8805,7 @@ app.get("/reports/management", async (req, res) => {
 
     const selectedRange = buildReportRange(req.query.range ? req.query : { ...req.query, range: "this_month" });
 
-    const [thisWeek, lastWeek, thisMonth, lastMonth, selectedSummary, weeklyTrend, monthlyTrend, campaignRows, technicianRows, problemJobs] = await Promise.all([
+    const [thisWeek, lastWeek, thisMonth, lastMonth, selectedSummary, weeklyTrend, monthlyTrend, campaignRows, technicianRows, problemJobs, visualRows, cancelRows, speedRows] = await Promise.all([
       managementPeriodSummary(thisWeekStart, addDays(today, 1)),
       managementPeriodSummary(lastWeekStart, thisWeekStart),
       managementPeriodSummary(thisMonthStart, addDays(today, 1)),
@@ -8701,11 +8815,22 @@ app.get("/reports/management", async (req, res) => {
       managementTrendRows("month", 6),
       managementCampaignRows(selectedRange.start, selectedRange.end),
       managementTechnicianRows(selectedRange.start, selectedRange.end),
-      managementProblemJobs(selectedRange.start, selectedRange.end)
+      managementProblemJobs(selectedRange.start, selectedRange.end),
+      reportsVisualBreakdown(selectedRange.start, selectedRange.end),
+      reportsVisualCancellations(selectedRange.start, selectedRange.end),
+      reportsPillarSpeed(selectedRange.start, selectedRange.end)
     ]);
 
     const selectedGross = Number(selectedSummary.gross_value || 0);
     const selectedMaterials = Number(selectedSummary.materials_cost || 0);
+    const cancelCount = key => cancelRows.reduce((total,row)=>total+reportsVisualNumber(row[key]),0);
+    const bookedCohort = visualRows.filter(r=>r.kind==="status");
+    const bookedTotal = bookedCohort.reduce((total,r)=>total+reportsVisualNumber(r.value),0);
+    const bookedCancelled = bookedCohort.filter(r=>["cancelled_before_arrival","cancelled_onsite","imported_cancelled"].includes(r.label)).reduce((total,r)=>total+reportsVisualNumber(r.value),0);
+    const cancellationRate = bookedTotal ? (100*bookedCancelled/bookedTotal).toFixed(1)+"%" : "—";
+    const recallBookings = visualRows.filter(r=>r.kind==='category' && /recall/i.test(r.label)).reduce((sum,r)=>sum+reportsVisualNumber(r.value),0);
+    const speed = speedRows || {};
+    const speedHint = key => `${Number(speed[key]||0)} of ${Number(speed.eligible_count||0)} eligible jobs with valid timestamps`;
     const campaignBody = campaignRows.map(row => {
       const gross = Number(row.gross_value || 0);
       const materials = Number(row.materials_cost || 0);
@@ -8760,15 +8885,16 @@ app.get("/reports/management", async (req, res) => {
     res.send(`
       <!DOCTYPE html>
       <html>
-      <head><title>Management Performance Report</title><style>${sharedStyles()}</style></head>
+      <head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Management Performance Report</title><style>${sharedStyles()}${reportsVisualStyles()}</style></head>
       <body>
         ${nav(req)}
-        <h1>Management Performance Report</h1>
-        <div class="subtitle">Owner-level view of job volume, revenue, VAT, materials, cancellations, disputes and campaign performance.</div>
+        <h1>Business Performance</h1>
+        <div class="subtitle">Money, speed and quality — ${escapeHtml(selectedRange.label)}.</div>
 
         <div class="page-actions">
           <a class="action-button dark" href="/reports">Back to Reports</a>
-          <a class="action-button" href="/reports/daily-operations.pdf?date=${escapeHtml(normaliseReportDate(report.report_date))}">Download Report PDF</a>
+          <a class="action-button" href="/reports/jobs.csv?range=custom&amp;from=${escapeHtml(selectedRange.fromValue)}&amp;to=${escapeHtml(selectedRange.toValue)}">Download booked jobs CSV</a>
+          <a class="action-button dark" href="/reports/management?range=last_month">Last month</a>
           ${reportPeriodLinks(selectedRange.range).replaceAll('/reports?', '/reports/management?')}
         </div>
 
@@ -8782,23 +8908,99 @@ app.get("/reports/management", async (req, res) => {
           </form>
         </div>
 
+        <div class="report-visual-banner">Historical Keys Portal figures are under reconciliation. Job value is based on recorded closure dates and is not necessarily money received. Technician commissions are not yet confirmed.</div>
+        <nav class="pillar-nav" aria-label="Report sections"><a href="#money">Money</a><a href="#speed">Speed</a><a href="#quality">Quality</a><a href="#detail">Detailed reports</a></nav>
+        <section id="money" class="pillar money-pillar">
+          <h2 class="pillar-heading">Money</h2>
+          <div class="metric-grid">
+            ${managementMetricCard("Job value (ex VAT)", money(selectedSummary.net_value || 0), "recorded closures in range")}
+            ${managementMetricCard("Job value (inc VAT)", money(selectedGross), "recorded closures in range")}
+            ${managementMetricCard("Materials", money(selectedMaterials), "recorded cost on closures")}
+            ${managementMetricCard("Average job value", money(selectedSummary.average_job_value || 0), "gross · non-zero closed jobs")}
+            ${managementMetricCard("Awaiting money", Number(selectedSummary.awaiting_money_jobs || 0), "payment/balance outstanding in range")}
+            ${managementMetricCard("Refunds completed", reportsVisualMoney(selectedSummary.refund_completed_value), "recorded refund workflow")}
+          </div>
+          <div class="report-visual-grid">
+            ${reportsVisualTrend("Job value by month (inc VAT)","Last six calendar months · current month to date",monthlyTrend,"gross_value",reportsVisualMoney)}
+            ${reportsVisualBars("Technician job value", "Gross value of closed jobs · leading technicians", reportsVisualTop(technicianRows,"technician_name","gross_value"),reportsVisualMoney)}
+            ${reportsVisualBars("Campaign job value", "Gross value of closed jobs · leading campaigns", reportsVisualTop(campaignRows,"campaign","gross_value"),reportsVisualMoney)}
+            ${reportsVisualBars("Payment methods", "Closed jobs by recorded payment method · split payments counted once", visualRows.filter(r=>r.kind==="payment").sort((a,b)=>b.value-a.value).map(r=>({label:r.label,value:r.value,color:"blue"})))}
+          </div>
+          <p class="report-visual-note">Costs and job values are not a reconciled profit or cash-received figure. See detailed reporting below.</p>
+          <div class="page-actions"><a class="action-button dark" href="/reports/detail?type=awaiting">Current payment chasing queue</a></div>
+        </section>
+        <section id="speed" class="pillar speed-pillar">
+          <h2 class="pillar-heading">Speed</h2>
+          <div class="metric-grid">
+            ${managementMetricCard("Jobs booked", Number(selectedSummary.jobs_created || 0), "created in range")}
+            ${managementMetricCard("Jobs closed", Number(selectedSummary.jobs_closed || 0), "recorded closure in range")}
+            ${managementMetricCard("Average booking to assignment", reportsPillarDuration(speed.avg_assign, speed.assign_count), speedHint("assign_count"))}
+            ${managementMetricCard("Average booking to on site", reportsPillarDuration(speed.avg_onsite, speed.onsite_count), speedHint("onsite_count"))}
+            ${managementMetricCard("Average booking to closure", reportsPillarDuration(speed.avg_close, speed.close_count), speedHint("close_count"))}
+            ${managementMetricCard("Median booking to closure", reportsPillarDuration(speed.median_close, speed.close_count), speedHint("close_count"))}
+          </div>
+          <p class="report-visual-note">Timing uses non-imported closed jobs with valid timestamps, excluding scheduled appointments and recalls. A dash means fewer than five valid records; on-site time is the recorded arrival action, and closure is administrative, not necessarily work completion. WhatsApp closing-to-dispatcher processing time is not measured yet.</p>
+          <div class="report-visual-grid">
+            ${reportsVisualTrend("Jobs booked by month","Last six calendar months · current month to date",monthlyTrend,"jobs_created")}
+            ${reportsVisualTrend("Jobs closed by week","Last eight weeks · current week to date",weeklyTrend,"jobs_closed")}
+            ${reportsVisualBars("Technician workload", "Closed jobs · leading technicians", reportsVisualTop(technicianRows,"technician_name","jobs_closed"))}
+          </div>
+          <div class="page-actions"><a class="action-button dark" href="/call-wallboard">Live call answering performance</a><a class="action-button dark" href="/dispatcher-activity">Dispatcher activity</a><a class="action-button dark" href="/reports/calls.csv?range=custom&amp;from=${escapeHtml(selectedRange.fromValue)}&amp;to=${escapeHtml(selectedRange.toValue)}">Download calls for selected dates</a></div>
+        </section>
+        <section id="quality" class="pillar quality-pillar">
+          <h2 class="pillar-heading">Quality</h2>
+          <div class="metric-grid">
+            ${managementMetricCard("Cancelled", Number(selectedSummary.jobs_cancelled || 0), "includes imported cancellations")}
+            ${managementMetricCard("Cancelled booking rate", cancellationRate, `${bookedCancelled} of ${bookedTotal} bookings currently cancelled`)}
+            ${managementMetricCard("Recall bookings", recallBookings, "job category includes recall · not a repeat-work rate")}
+            ${managementMetricCard("New disputes", Number(selectedSummary.disputes_created || 0), `${Number(selectedSummary.open_disputes || 0)} currently open across all dates`)}
+            ${managementMetricCard("Completed refunds", reportsVisualMoney(selectedSummary.refund_completed_value), `${Number(selectedSummary.refund_completed_count || 0)} recorded completions`)}
+          </div>
+          <div class="report-visual-grid">
+            ${reportsVisualBars("Job categories", "Jobs booked in the selected period · largest categories first", reportsVisualTop(visualRows.filter(r=>r.kind==="category"),"label","value"))}
+            ${reportsVisualBars("Current status of booked jobs", "Latest portal status of jobs booked in the selected period", visualRows.filter(r=>r.kind==="status").sort((a,b)=>b.value-a.value).map(r=>({label:jobStatusLabel(r.label),value:r.value,color:r.label.includes("cancel")?"red":r.label==="imported_pending"?"amber":"blue"})))}
+            ${reportsVisualTrend("Cancellations by week","Last eight weeks · current week to date",weeklyTrend,"jobs_cancelled")}
+            ${reportsVisualTrend("Refunds completed by week","Recorded refund completions · last eight weeks",weeklyTrend,"refund_completed_count")}
+          </div>
+        <h2 class="report-visual-section">Refunds and cancellations — ${escapeHtml(selectedRange.label)}</h2>
         <div class="metric-grid">
-          ${managementMetricCard("Jobs booked", Number(selectedSummary.jobs_created || 0), selectedRange.label)}
-          ${managementMetricCard("Jobs closed", Number(selectedSummary.jobs_closed || 0), "closed within range")}
-          ${managementMetricCard("Cancelled", Number(selectedSummary.jobs_cancelled || 0), "before arrival + onsite")}
-          ${managementMetricCard("New disputes", Number(selectedSummary.disputes_created || 0), `${Number(selectedSummary.open_disputes || 0)} currently open`)}
-          ${managementMetricCard("NET value", money(selectedSummary.net_value || 0), "before VAT")}
-          ${managementMetricCard("VAT value", money(selectedSummary.vat_value || 0), "20% UK VAT")}
-          ${managementMetricCard("Gross value", money(selectedGross), "inc VAT")}
-          ${managementMetricCard("After materials", money(selectedGross - selectedMaterials), `${money(selectedMaterials)} materials`)}
+          ${managementMetricCard("Refund requests", Number(selectedSummary.refund_requests || 0), "requested within range")}
+          ${managementMetricCard("Awaiting approval", reportsVisualMoney(selectedSummary.refund_pending_value), `${Number(selectedSummary.refund_pending_approval || 0)} requests in range still pending`)}
+          ${managementMetricCard("Approved, not completed", reportsVisualMoney(selectedSummary.refund_pending_completion_value), `${Number(selectedSummary.refund_pending_completion || 0)} approvals in range still outstanding`)}
+          ${managementMetricCard("Refunds declined", Number(selectedSummary.refund_declined || 0), "declined within range")}
+          ${managementMetricCard("Cancelled on site", cancelCount("onsite_cancels"), "cancellations in range")}
+          ${managementMetricCard("Cancelled before arrival", cancelCount("not_onsite_cancels"), "cancellations in range")}
+          ${managementMetricCard("Imported cancellations", cancelCount("unknown_cancels"), "attendance unknown")}
         </div>
-
+        <div class="report-visual-grid">
+          ${reportsVisualBars("Cancellation breakdown","Imported cancellation dates use original booking date; attendance is unknown.",[
+            {label:"On site",value:cancelCount("onsite_cancels"),color:"red"},
+            {label:"Before arrival",value:cancelCount("not_onsite_cancels"),color:"amber"},
+            {label:"Imported / attendance unknown",value:cancelCount("unknown_cancels"),color:"slate"}
+          ])}
+          ${reportsVisualBars("Cancellations by technician","Recorded assignment · counts, not cancellation rates or fault attribution.",reportsVisualTop(cancelRows,"technician_name","total_cancels"))}
+          ${reportsVisualBars("Refund activity","Events in the selected period; a refund may appear in more than one stage.",[
+            {label:"Requested",value:selectedSummary.refund_requests,color:"blue"},
+            {label:"Completed",value:selectedSummary.refund_completed_count},
+            {label:"Declined",value:selectedSummary.refund_declined,color:"red"}
+          ])}
+          ${reportsVisualTrend("Completed refund value by month","Recorded portal completions · last six calendar months, current month to date",monthlyTrend,"refund_completed_value",reportsVisualMoney)}
+        </div>
+        <div class="report-visual-note">Refund charts include recorded portal refund workflow activity only. Historical Keys Portal refunds may not be represented. ${Number(selectedSummary.refund_completed_missing_value||0)>0?escapeHtml(String(selectedSummary.refund_completed_missing_value)+" completed refund(s) have no recorded amount."):""} Cancellation counts do not estimate lost revenue.</div>
+        <div class="page-actions">
+          <a class="action-button dark" href="/reports/cancellations?from=${escapeHtml(selectedRange.fromValue)}&amp;to=${escapeHtml(selectedRange.toValue)}">View cancellation details</a>
+          <a class="action-button dark" href="/reports/detail?type=refund_approval">View current refund approval queue</a>
+        </div>
+        </section>
+        <h2 id="detail" class="report-visual-section">Detailed reports and period comparisons</h2>
         <div class="grid-2">
           <div class="panel"><h2>This week vs last week</h2><table><thead><tr><th>Metric</th><th>This week</th><th>Last week</th><th>Movement</th></tr></thead><tbody>
             ${managementComparisonRow("Jobs booked", thisWeek.jobs_created, lastWeek.jobs_created)}
             ${managementComparisonRow("Jobs closed", thisWeek.jobs_closed, lastWeek.jobs_closed)}
             ${managementComparisonRow("Cancelled", thisWeek.jobs_cancelled, lastWeek.jobs_cancelled)}
             ${managementComparisonRow("New disputes", thisWeek.disputes_created, lastWeek.disputes_created)}
+            ${managementComparisonRow("Completed refunds", thisWeek.refund_completed_count, lastWeek.refund_completed_count)}
+            ${managementComparisonRow("Completed refund value", thisWeek.refund_completed_value, lastWeek.refund_completed_value, money)}
             ${managementComparisonRow("Gross value", thisWeek.gross_value, lastWeek.gross_value, money)}
             ${managementComparisonRow("Materials", thisWeek.materials_cost, lastWeek.materials_cost, money)}
             ${managementComparisonRow("Average job value", thisWeek.average_job_value, lastWeek.average_job_value, money)}
@@ -8808,6 +9010,8 @@ app.get("/reports/management", async (req, res) => {
             ${managementComparisonRow("Jobs closed", thisMonth.jobs_closed, lastMonth.jobs_closed)}
             ${managementComparisonRow("Cancelled", thisMonth.jobs_cancelled, lastMonth.jobs_cancelled)}
             ${managementComparisonRow("New disputes", thisMonth.disputes_created, lastMonth.disputes_created)}
+            ${managementComparisonRow("Completed refunds", thisMonth.refund_completed_count, lastMonth.refund_completed_count)}
+            ${managementComparisonRow("Completed refund value", thisMonth.refund_completed_value, lastMonth.refund_completed_value, money)}
             ${managementComparisonRow("Gross value", thisMonth.gross_value, lastMonth.gross_value, money)}
             ${managementComparisonRow("Materials", thisMonth.materials_cost, lastMonth.materials_cost, money)}
             ${managementComparisonRow("Average job value", thisMonth.average_job_value, lastMonth.average_job_value, money)}
@@ -9286,7 +9490,7 @@ app.get("/reports", async (req, res) => {
     const tomorrow = addDays(today, 1);
 
     const dailyReportDate = dailyReportDateValue();
-    const [paidWeek, awaiting, disputed, chargebacks, refundsAwaitingApproval, dailyOps] = await Promise.all([
+    const [paidWeek, awaiting, disputed, chargebacks, refundsAwaitingApproval, dailyOps, overviewBreakdown] = await Promise.all([
       pool.query(`
         SELECT COUNT(*)::int AS count, COALESCE(SUM(COALESCE(final_value, 0)), 0)::numeric AS value
         FROM jobs
@@ -9325,7 +9529,8 @@ app.get("/reports", async (req, res) => {
           AND refund_rejected_at IS NULL
           AND refund_completed_at IS NULL
       `),
-      pool.query(`SELECT * FROM daily_operations_reports WHERE report_date = $1`, [dailyReportDate])
+      pool.query(`SELECT * FROM daily_operations_reports WHERE report_date = $1`, [dailyReportDate]),
+      reportsVisualBreakdown(weekStart, tomorrow)
     ]);
 
     const paidRow = paidWeek.rows[0] || {};
@@ -9338,14 +9543,14 @@ app.get("/reports", async (req, res) => {
     res.send(`
       <!DOCTYPE html>
       <html>
-      <head><title>Reports</title><style>${sharedStyles()}</style></head>
+      <head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reports</title><style>${sharedStyles()}${reportsVisualStyles()}</style></head>
       <body>
         ${nav(req)}
         <h1>Reports</h1>
         <div class="subtitle">Clean management overview. Click any metric to see the underlying jobs, dates and technician names.</div>
 
         <div class="page-actions">
-          <a class="action-button" href="/reports/management?range=this_month">Management Report</a>
+          <a class="action-button" href="/reports/management?range=this_month">Money, Speed &amp; Quality dashboard</a>
           <a class="action-button" href="/reports/historical-technician-earnings">Historical Technician Earnings</a>
           <a class="action-button" href="/reports/cancellations">Cancellation Report</a>
           <a class="action-button amber" href="/reports/jobs.csv?range=this_week">Download jobs CSV</a>
@@ -9362,6 +9567,13 @@ app.get("/reports", async (req, res) => {
           ${managementReportCard("Daily Operations Report", Number(dailyOpsRow.jobs_booked || 0), `${dailyReportDisplayDate(dailyOpsRow.report_date)} · ${Number(dailyOpsRow.completed || 0)} completed`, `/reports/daily-operations?date=${escapeHtml(String(dailyOpsRow.report_date).slice(0,10))}`, "")}
         </div>
 
+        <h2 class="report-visual-section">This week at a glance</h2>
+        <div class="report-visual-grid">
+          ${reportsVisualBars("Job categories", "Jobs booked this week", reportsVisualTop(overviewBreakdown.filter(r=>r.kind==="category"),"label","value"))}
+          ${reportsVisualBars("Payment methods", "Closed jobs this week · split payments counted once", overviewBreakdown.filter(r=>r.kind==="payment").sort((a,b)=>b.value-a.value).map(r=>({label:r.label,value:r.value,color:"blue"})))}
+          ${reportsVisualBars("Current status of booked jobs", "Latest portal status of jobs booked this week", overviewBreakdown.filter(r=>r.kind==="status").sort((a,b)=>b.value-a.value).map(r=>({label:jobStatusLabel(r.label),value:r.value,color:r.label.includes("cancel")?"red":"blue"})))}
+          ${reportsVisualBars("Items requiring financial attention","Current amounts · categories may overlap and must not be added together", [{label:"Awaiting payment",value:awaitingRow.value,color:"amber"},{label:"Disputed",value:disputedRow.value,color:"red"},{label:"Chargebacks",value:chargebackRow.value,color:"red"},{label:"Refunds needing approval",value:refundApprovalRow.value,color:"amber"}],reportsVisualMoney)}
+        </div>
         <div class="panel">
           <h2>What each number means</h2>
           <table>
@@ -15015,6 +15227,13 @@ function technicianWorkspaceStyles() {
       .tech-cal-hours, .tech-cal-track { min-width:1440px; }
       .tech-cal-title-row { align-items:flex-start; }
     }
+    .tech-bottom-nav .tab{flex-direction:column;justify-content:center;min-height:54px;gap:3px}.tech-nav-icon{font-size:23px;line-height:1}.tech-alert-count{background:#c9342b;color:#fff;border-radius:20px;padding:2px 6px}
+    .tech-home-head{background:#192333;color:#fff;padding:19px;border-radius:16px;margin:12px 0}.tech-home-head h1{margin:0 0 6px;font-size:25px}.tech-home-head p{margin:0;color:#dbe3ec}.tech-home-metrics{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0}.tech-home-metrics .metric{padding:14px}.tech-home-metrics .value{font-size:25px}
+    .tech-quick-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin:15px 0}.tech-quick-actions a{display:flex;justify-content:center;align-items:center;text-align:center;padding:11px 8px;min-height:44px;border:1px solid #dfe5ee;border-radius:10px;background:#f8fafc;color:#26323a;font-weight:800;text-decoration:none}
+    .tech-more-card{display:block;color:#172033;background:white;border:1px solid #dfe5ee;padding:15px;border-radius:12px;text-decoration:none;margin:10px 0}.tech-more-card strong{display:block;font-size:16px}.tech-more-card span{display:block;font-size:13px;color:#64748b;margin-top:5px}
+    .tech-disclosure{background:#f8fafc;border:1px solid #dfe5ee;border-radius:12px;padding:12px;margin:12px 0}.tech-disclosure summary{cursor:pointer;font-weight:800;min-height:32px}.tech-stripe-form{display:grid;grid-template-columns:1fr 2fr auto;gap:8px;align-items:end}.tech-job-primary{margin-top:12px}.tech-job-primary .button{width:100%;min-height:46px}.tech-job-secondary{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:9px}
+    .tech-training-step{margin:13px 0;background:white;border:1px solid #dfe5ee;border-radius:12px;padding:15px}.tech-training-step summary{font-weight:800;cursor:pointer;min-height:27px}.tech-training-step ol{padding-left:22px;line-height:1.55}.tech-training-step li{margin:8px 0}
+    @media(max-width:760px){.tech-bottom-nav{position:fixed;left:0;right:0;bottom:0;margin:0;padding:6px 6px calc(7px + env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;background:white;border-top:1px solid #dfe5ee;z-index:15;box-shadow:0 -4px 20px #17203312}.tech-bottom-nav .tab{font-size:11px;padding:7px 2px;border:0;border-radius:9px;min-height:51px;background:#fff}.tech-bottom-nav .tab.active{color:#c9342b;background:#fff1f0}.wrap:has(.tech-bottom-nav){padding-bottom:calc(86px + env(safe-area-inset-bottom))}.tech-nav-icon{font-size:21px}.tech-stripe-form{grid-template-columns:1fr}.tech-home-head{padding:16px}.tech-bottom-nav .tab span{line-height:1.15}.tech-job-secondary .button{padding:11px 5px;text-align:center}.tech-home-metrics .metric .label{font-size:11px}.briefing{z-index:30}.brief-card{max-height:90vh;overflow-y:auto}body:has(.tech-bottom-nav) #installTechPwaButton{bottom:calc(78px + env(safe-area-inset-bottom))!important}}
   `;
 }
 
@@ -15106,7 +15325,9 @@ app.get('/tech-workspace/service-worker.js', (req, res) => {
           .catch(() => caches.match(request).then(hit => hit || caches.match('/tech-workspace')))
       );
     });
-  `);
+  
+
+`);
 });
 
 function technicianPortalShell(title, bodyHtml) {
@@ -15399,22 +15620,12 @@ function technicianWhatsappOperationalNotice(job) {
   return "";
 }
 
-function technicianWorkspaceTabs(token, active, disputeCount = 0) {
-  const disputeLabel = disputeCount > 0 ? `Disputes (${disputeCount})` : "Disputes";
-  return `
-    <div class="tabs">
-      <a class="tab ${active === 'jobs' ? 'active' : ''}" href="/tech-workspace/${escapeHtml(token)}">Active jobs</a>
-      <a class="tab ${active === 'search' ? 'active' : ''}" href="/tech-workspace/${escapeHtml(token)}/search">Search Jobs<br><span style="font-size:11px;">Caută lucrări</span></a>
-      <a class="tab ${active === 'schedule' ? 'active' : ''}" href="/tech-workspace/${escapeHtml(token)}/schedule">Schedule<br><span style="font-size:11px;">Program</span></a>
-      <a class="tab ${active === 'disputes' ? 'active' : ''}" href="/tech-workspace/${escapeHtml(token)}/disputes">${escapeHtml(disputeLabel)}</a>
-      <a class="tab ${active === 'record' ? 'active' : ''}" href="/tech-workspace/${escapeHtml(token)}/work-record"><span>Your Work<br>Record</span><br><span style="font-size:11px;">Evidența ta</span></a>
-      <a class="tab ${active === 'summary' ? 'active' : ''}" href="/tech-workspace/${escapeHtml(token)}/summary">Income summary</a>
-      <a class="tab" href="/tech-checkin/${escapeHtml(token)}">Status check-in</a>
-      <a class="tab" href="/tech-workspace/${escapeHtml(token)}/logout">Lock dashboard</a>
-    </div>
-  `;
+function technicianWorkspaceTabs(token, active, disputeCount=0) {
+  const base="/tech-workspace/"+encodeURIComponent(token);
+  const items=[["jobs","Today","⌂",""],["schedule","Schedule","▦","/schedule"],["search","Search","⌕","/search"],["record","My work","▥","/work-record"],["more","More","⋯","/more"]];
+  const activeKey=["summary","record"].includes(active)?"record":["disputes","training","more"].includes(active)?"more":active;
+  return `<nav class="tabs tech-bottom-nav" aria-label="Technician workspace">${items.map(([id,label,icon,path])=>`<a class="tab ${activeKey===id?"active":""}" ${activeKey===id?'aria-current="page"':""} href="${escapeHtml(base+path)}"><span aria-hidden="true" class="tech-nav-icon">${icon}</span><span>${label}${id==="more"&&disputeCount?` <small class="tech-alert-count">${Number(disputeCount)}</small>`:""}</span></a>`).join("")}</nav>`;
 }
-
 
 async function ensureTechnicianWorkspaceSchema() {
   await pool.query(`ALTER TABLE technicians ADD COLUMN IF NOT EXISTS performance_run_start_date DATE;`);
@@ -16363,9 +16574,9 @@ app.get('/tech-workspace/:token/schedule', async (req, res) => {
           <div class="job-head">
             <div>
               <h2 style="margin:0;">Block out DUFFLES / PARTS</h2>
-              <div class="job-sub">Blochează două ore pentru ridicarea pieselor</div>
+              
             </div>
-            <span class="pill job-assigned">2 hours / 2 ore</span>
+            <span class="pill job-assigned">2 hours</span>
           </div>
           <form class="toolbar" method="POST" action="/tech-workspace/${escapeHtml(token)}/schedule/duffles-parts" style="margin-top:12px;">
             <div>
@@ -16403,7 +16614,7 @@ app.get('/tech-workspace/:token/schedule', async (req, res) => {
           <div class="job-head">
             <div>
               <h2 style="margin:0;">Unallocated / no time set</h2>
-              <div class="job-sub">Fără oră stabilită</div>
+              
             </div>
             <span class="pill job-assigned">${unscheduledJobs.length}</span>
           </div>
@@ -16499,6 +16710,39 @@ app.get('/tech-workspace/:token/search', async (req, res) => {
   }
 });
 
+async function techMorePage(req,res) {
+  try {
+    const token=req.params.token,tech=await getTechnicianByToken(token);
+    if(!tech)return res.status(404).send("Invalid technician link");
+    if(!isTechnicianWorkspaceLoggedIn(req,token))return res.send(technicianLoginPage(token,tech));
+    const base="/tech-workspace/"+encodeURIComponent(token);
+    const count=(await getOpenDisputesForTechnician(tech)).length;
+    const items=[["Training","Step-by-step guides for your working day",base+"/training"],["Disputes"+(count?` (${count})`:""),"Review complaints linked to your work",base+"/disputes"],["Income summary","View your recorded job values and payment information",base+"/summary"],["Status check-in","Update your availability","/tech-checkin/"+encodeURIComponent(token)],["Lock dashboard","Secure your workspace",base+"/logout"]];
+    res.send(technicianPortalShell("More",`<div class="topbar"><div class="brand"><span class="brand-badge">24H</span><span>${escapeHtml(tech.name)}</span></div></div><div class="wrap">${technicianWorkspaceTabs(token,"more",count)}<h1>More</h1>${items.map(([t,d,u])=>`<a class="tech-more-card" href="${escapeHtml(u)}"><strong>${escapeHtml(t)}</strong><span>${escapeHtml(d)}</span></a>`).join("")}</div>`));
+  }catch(e){console.error("Technician more page",e);res.status(500).send("Unable to load workspace.");}
+}
+async function techTrainingPage(req,res) {
+  try {
+    const token=req.params.token,tech=await getTechnicianByToken(token);
+    if(!tech)return res.status(404).send("Invalid technician link");
+    if(!isTechnicianWorkspaceLoggedIn(req,token))return res.send(technicianLoginPage(token,tech));
+    const guides=[
+      ["Attend a job",["Open Today or Schedule and check the job address, customer and office notes.","Call the customer if needed. Follow the agreed ETA.","When you arrive, tap Mark on site. Do not mark on site before you arrive."]],
+      ["Z jobs – returning customer requests",["A Z job is additional work for a returning customer who specifically requests you. A complaint, warranty visit or recall is not automatically a Z job.","Tell dispatch if a customer asks you to return for additional work. Give them the original job reference and details of the new work so they can record the request correctly.","Ask dispatch to confirm whether Christian or Daniel has authorised the 50% commission. Do not assume approval.","An approved Z job earns 50% of the NET job value after materials are deducted, with materials reimbursed separately. Example: £300 NET less £40 materials = £260; 50% commission is £130, plus £40 materials = £170 total technician entitlement.","Continue to follow dispatch instructions and the usual pricing, payment, invoice and closing process. Do not promise or discuss your commission with the customer.","Record the correct NET value and actual materials cost when closing. If the technician changes or the approval looks incorrect, contact dispatch promptly. A commission estimate is not confirmation of payment."]],
+      ["Create an invoice",["From the job, choose Create invoice. Check the customer and job reference.","Enter the agreed work and charges. Check the VAT and total before issuing.","Do not create a duplicate invoice. If an invoice already exists, use its number and contact dispatch if it needs correcting."]],
+      ["Customer confirmation",["Enter the correct final job value and check the work summary with the customer.","If the customer has a working mobile, use SMS verification. Ask the customer to check the code and amount, then sign on your device.","The customer must sign for themselves. Confirmation is not proof of payment."]],
+      ["Customer phone unavailable",["If the customer's phone is flat, unavailable or has no signal, choose the alternative verification option.","Record why SMS cannot be used and physically check the customer's photo ID as prompted. Do not photograph the ID unless the office explicitly requires it.","Hand your device to the customer to review the amount and sign. If you cannot complete the identity check, contact dispatch."]],
+      ["Take payment",["Record only money actually received. If the customer uses two payment methods, enter both amounts.","Use the existing Stripe payment link if needed. Do not mark a payment received until it is confirmed.","Do not mark a job fully paid if a balance remains. Leave it for the office to follow up."]],
+      ["Submit a closing",["Confirm the final job value, materials, actual payment and invoice details.","Complete the customer confirmation when required. Check notes and evidence before submitting.","Use the WhatsApp closing output if the dispatch team still requires it. Do not submit a closing twice."]],
+      ["Job photos and documents",["Take the required photos of the completed work and relevant evidence.","Send documents and photos to the office in the agreed way so they can be filed.","Do not include unnecessary customer personal information."]],
+      ["Complaints and recalls",["Contact dispatch if a customer raises a complaint or requests a return visit.","Record the facts and follow office instructions. Do not promise or issue refunds yourself.","Review any dispute alert in More."]]
+    ];
+    res.send(technicianPortalShell("Training",`<div class="topbar"><div class="brand"><span class="brand-badge">24H</span><span>Training</span></div></div><div class="wrap">${technicianWorkspaceTabs(token,"training")}<h1>Quick guides</h1><p class="job-sub">Select a guide for instructions.</p>${guides.map(([title,steps])=>`<details class="tech-training-step"><summary>${escapeHtml(title)}</summary><ol>${steps.map(step=>`<li>${escapeHtml(step)}</li>`).join("")}</ol></details>`).join("")}</div>`));
+  }catch(e){console.error("Technician training page",e);res.status(500).send("Unable to load training.");}
+}
+app.get('/tech-workspace/:token/more',techMorePage);
+app.get('/tech-workspace/:token/training',techTrainingPage);
+
 app.get('/tech-workspace/:token', async (req, res) => {
   try {
     await ensureTechnicianWorkspaceSchema();
@@ -16514,7 +16758,7 @@ app.get('/tech-workspace/:token', async (req, res) => {
     // Match by this technician ID, and also by any duplicate technician record with the same name.
     // This protects us if a technician was added twice or a job was assigned to an older Ruben/Michele/etc record.
     const values = [tech.id, tech.name];
-    let where = `WHERE (j.assigned_technician_id = $1 OR j.assigned_technician_id IN (SELECT id FROM technicians WHERE LOWER(name) = LOWER($2))) AND COALESCE(j.status, 'open') NOT IN ('imported_pending', 'imported_cancelled', 'closed', 'invoiced_account', 'fully_paid', 'sent_to_pm', 'awaiting_balance', 'awaiting_payment', 'disputed', 'cancelled_by_client_before_arrival', 'cancelled_onsite')`;
+    let where = `WHERE (j.assigned_technician_id = $1 OR j.assigned_technician_id IN (SELECT id FROM technicians WHERE LOWER(name) = LOWER($2))) AND COALESCE(j.status, 'open') NOT IN ('imported_pending', 'imported_cancelled', 'closed', 'invoiced_account', 'fully_paid', 'sent_to_pm', 'awaiting_balance', 'awaiting_payment', 'disputed', 'cancelled_by_client_before_arrival', 'cancelled_before_arrival', 'cancelled_onsite', 'fully_paid_private')`;
     if (statusFilter) { values.push(statusFilter); where += ` AND j.status = $${values.length}`; }
     if (postcode) { values.push(`%${postcode}%`); where += ` AND COALESCE(j.postcode, '') ILIKE $${values.length}`; }
     if (phone) { values.push(`%${phone}%`); where += ` AND COALESCE(j.customer_phone, '') ILIKE $${values.length}`; }
@@ -16524,6 +16768,7 @@ app.get('/tech-workspace/:token', async (req, res) => {
       FROM jobs j
       ${where}
       ORDER BY
+        CASE WHEN j.onsite_at IS NOT NULL THEN 0 ELSE 1 END,
         CASE COALESCE(j.status, 'open')
           WHEN 'assigned' THEN 1
           WHEN 'open' THEN 2
@@ -16567,7 +16812,7 @@ app.get('/tech-workspace/:token', async (req, res) => {
       `<div class="brief-line green">When closing a job, enter <strong>only the payment actually taken</strong>. If any balance is still unpaid, leave it as <strong>Billing</strong> for the office to follow up.</div>`
     ].join('');
 
-    const jobCards = jobs.map(job => {
+    const jobCards = jobs.map((job,index) => {
       const techStripeLinks = stripeLinksByJob[String(job.id)] || [];
       const outstanding = stripeOutstandingAmount(job);
       const fallbackAmount = Number(job.quoted_price || job.starting_price || 0);
@@ -16577,6 +16822,7 @@ app.get('/tech-workspace/:token', async (req, res) => {
 
       return `
       <div class="job-card" id="job-${job.id}">
+        ${index===0 && !postcode && !phone && !statusFilter ? `<div class="job-sub" style="font-weight:800;margin-bottom:8px;">${job.onsite_at?"Current on-site job":"Assigned job"}</div>`:""}
         <div class="job-head">
           <div>
             <h2 class="job-title">${escapeHtml(job.postcode || job.job_number || 'Job')}</h2>
@@ -16589,14 +16835,15 @@ app.get('/tech-workspace/:token', async (req, res) => {
               ${job.dispatcher_notes ? `<strong>Office notes:</strong> ${escapeHtml(job.dispatcher_notes)}` : ''}
             </div>
           </div>
-          <span class="pill ${jobStatusClass(job.status)}">${escapeHtml(jobStatusLabel(job.status))}</span>
+          <span class="pill ${job.onsite_at?"job-assigned":jobStatusClass(job.status)}">${job.onsite_at?"On site":escapeHtml(jobStatusLabel(job.status))}</span>
         </div>
 
-        <div style="margin-top:14px; padding:12px; border-radius:14px; background:#f8fafc; border:1px solid #dbe3ec;">
-          <strong>Stripe payment link</strong>
+        <div class="tech-quick-actions">${job.customer_phone?`<a href="tel:${escapeHtml(job.customer_phone)}">Call customer</a>`:""}${techJobAddress(job)?`<a href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(techJobAddress(job))}" target="_blank" rel="noopener noreferrer">Directions</a>`:""}</div>
+        <details class="tech-disclosure" ${techStripeLinks.length?"open":""}>
+          <summary>Stripe payment links ${techStripeLinks.length?`(${techStripeLinks.length})`:""}</summary>
           <p class="job-sub" style="margin:5px 0 10px;">Create a secure Stripe link for this job and send it to the customer by SMS.</p>
           ${renderStripeConfigNotice()}
-          <form method="POST" action="/tech-workspace/${escapeHtml(token)}/job/${job.id}/stripe-payment-links" style="display:grid; grid-template-columns:minmax(110px,160px) 1fr auto; gap:8px; align-items:end;">
+          <form method="POST" action="/tech-workspace/${escapeHtml(token)}/job/${job.id}/stripe-payment-links" class="tech-stripe-form">
             <div>
               <label>Amount</label>
               <input name="amount" inputmode="decimal" placeholder="£" value="${techStripeDefaultAmount !== null ? Number(techStripeDefaultAmount).toFixed(2) : ''}" required>
@@ -16608,14 +16855,14 @@ app.get('/tech-workspace/:token', async (req, res) => {
             <button class="button dark" type="submit" ${stripeConfigured() ? "" : "disabled"}>Create payment link</button>
           </form>
           ${renderTechnicianStripeLinks(techStripeLinks, token, job.id)}
-        </div>
+        </details>
 
-        <div class="actions" style="margin-top:14px;">
-          <form method="POST" action="/tech-workspace/${escapeHtml(token)}/job/${job.id}/onsite">
-            <button class="button red" type="submit">On site</button>
-          </form>
-          <a class="button green" href="/tech-workspace/${escapeHtml(token)}/job/${job.id}/invoice/new">Create invoice</a>
-          <a class="button red" href="/tech-workspace/${escapeHtml(token)}/job/${job.id}/close">Close job</a>
+        <div class="tech-job-primary">
+          ${job.onsite_at ? `<a class="button green" href="/tech-workspace/${escapeHtml(token)}/job/${job.id}/close">Complete job &amp; submit closing</a>` : `<form method="POST" action="/tech-workspace/${escapeHtml(token)}/job/${job.id}/onsite"><button class="button green" type="submit">Mark on site</button></form>`}
+        </div>
+        <div class="tech-job-secondary">
+          <a class="button dark" href="/tech-workspace/${escapeHtml(token)}/job/${job.id}/invoice/new">Create invoice</a>
+          ${job.onsite_at ? "" : `<a class="button dark" href="/tech-workspace/${escapeHtml(token)}/job/${job.id}/close">Close job</a>`}
         </div>
       </div>
     `;
@@ -16638,13 +16885,16 @@ app.get('/tech-workspace/:token', async (req, res) => {
       <div class="wrap">
         ${technicianWorkspaceTabs(token, 'jobs', openDisputes.length)}
         ${disputeNotice}
-        <h1>Your active jobs</h1>
-        <form class="toolbar" method="GET" action="/tech-workspace/${escapeHtml(token)}">
+        <div class="tech-home-head"><h1>${greeting}, ${escapeHtml(tech.name)}</h1><p>${escapeHtml(formatDate(today))}</p></div>
+        <div class="tech-home-metrics"><div class="metric"><div class="label">Active jobs shown</div><div class="value">${jobs.length}</div></div><div class="metric"><div class="label">On site</div><div class="value">${jobs.filter(j=>j.onsite_at).length}</div></div></div>
+        <a class="tech-more-card" href="/tech-workspace/${escapeHtml(token)}/work-record"><strong>My work and target progress</strong><span>View your own job record and 30-day figures</span></a>
+        <h2>Active jobs</h2>
+        <details class="tech-disclosure" ${statusFilter||postcode||phone?"open":""}><summary>Filter jobs</summary><form class="toolbar" method="GET" action="/tech-workspace/${escapeHtml(token)}">
           <input name="postcode" value="${escapeHtml(postcode)}" placeholder="Active job postcode">
           <input name="phone" value="${escapeHtml(phone)}" placeholder="Phone">
           <select name="status"><option value="">All statuses</option>${jobStatusOptions(statusFilter)}</select>
           <button class="button dark" type="submit">Filter</button>
-        </form>
+        </form></details>
         ${jobCards || `<div class="empty"><strong>No active jobs assigned to ${escapeHtml(tech.name)}.</strong><br><br>If you have just assigned a job, check the Client order edit page and make sure the technician dropdown is set to ${escapeHtml(tech.name)} and the status is not Closed or Invoice sent to Acc Dept.</div>`}
       </div>
     `;
@@ -16753,84 +17003,79 @@ app.get('/tech-workspace/:token/work-record', async (req, res) => {
     const body = `
       <div class="topbar">
         <div class="brand"><span class="brand-badge">24H</span><span>${escapeHtml(tech.name)}</span></div>
-        <div class="live">● Work record / Evidență</div>
+        <div class="live">● Work record</div>
       </div>
 
       <div class="wrap">
         ${technicianWorkspaceTabs(token, 'record', openDisputeCount)}
 
-        <h1>Your Work Record</h1>
-        <div class="job-sub" style="margin-bottom:18px;">Evidența ta de lucru</div>
+        <h1>My work</h1><div class="tech-quick-actions"><a href="/tech-workspace/${escapeHtml(token)}/summary">Income summary</a><a href="/tech-workspace/${escapeHtml(token)}/disputes">My disputes</a></div>
+        
 
         <div class="panel" style="border-left:6px solid #16a34a;">
           ${performance.configured ? `
           <div class="job-head">
             <div>
-              <h2 style="margin:0;">Your Current 30-Day Streak<br><span class="job-sub">Perioada ta actuală de 30 de zile consecutive</span></h2>
+              <h2 style="margin:0;">Your Current 30-Day Streak</h2>
               <div class="job-sub" style="margin-top:7px;line-height:1.6;">
                 <strong>Started:</strong> ${escapeHtml(formatDate(performance.startValue))}
                 &nbsp;·&nbsp; <strong>Day ${performance.dayOfStreak} of 30</strong>
                 &nbsp;·&nbsp; <strong>${performance.daysRemaining} day${performance.daysRemaining === 1 ? '' : 's'} remaining</strong>
-                <br>
-                <span class="job-sub">
-                  <strong>Început:</strong> ${escapeHtml(formatDate(performance.startValue))}
-                  &nbsp;·&nbsp; <strong>Ziua ${performance.dayOfStreak} din 30</strong>
-                  &nbsp;·&nbsp; <strong>${performance.daysRemaining} ${performance.daysRemaining === 1 ? 'zi rămasă' : 'zile rămase'}</strong>
-                </span>
+                
                 <br>
                 <strong>30-day finish:</strong> ${escapeHtml(formatDate(performance.streakEnd))}
-                <br><span class="job-sub"><strong>Finalul celor 30 de zile:</strong> ${escapeHtml(formatDate(performance.streakEnd))}</span>
+                
                 <div style="margin-top:8px;padding:8px 10px;background:#f8fafc;border-radius:9px;border:1px solid #dbe3ec;">
                   <strong>This is not a calendar month.</strong> It is 30 consecutive days from your individual start date.
-                  <br><span class="job-sub"><strong>Nu este o lună calendaristică.</strong> Sunt 30 de zile consecutive de la data ta individuală de început.</span>
+                  
                 </div>
                 <div style="margin-top:7px;">
                   At £10,000 your percentage changes from 30% to 20%.
-                  <br><span class="job-sub">La £10.000, procentul tău se schimbă de la 30% la 20%.</span>
+                  
                 </div>
               </div>
             </div>
-            <span class="pill ${performance.income >= 10000 ? 'job-closed' : 'job-assigned'}">${performance.income >= 10000 ? '£10k reached / £10k atins' : 'In progress / În desfășurare'}</span>
+            <span class="pill ${performance.income >= 10000 ? 'job-closed' : 'job-assigned'}">${performance.income >= 10000 ? '£10k reached' : 'In progress'}</span>
           </div>
 
           <div class="summary-grid" style="margin-top:14px;">
-            <div class="metric"><div class="label">Running total to today<br><span class="job-sub">Total acumulat până astăzi</span></div><div class="value">${money(performance.income)}</div></div>
-            <div class="metric"><div class="label">Avg £ per job<br><span class="job-sub">Media £ per lucrare</span></div><div class="value">${money(performance.avgPerJob)}</div></div>
-            <div class="metric"><div class="label">Forecast jobs to £10,000<br><span class="job-sub">Lucrări estimate până la £10.000</span></div><div class="value">${performance.forecastJobs === null ? '—' : performance.forecastJobs}</div></div>
-            <div class="metric"><div class="label">Streak progress<br><span class="job-sub">Progresul perioadei consecutive</span></div><div class="value">${performance.dayOfStreak}/30</div></div>
-            <div class="metric"><div class="label">Total materials used<br><span class="job-sub">Total materiale folosite</span></div><div class="value">${money(performance.materials)}</div></div>
+            <div class="metric"><div class="label">Running total to today</div><div class="value">${money(performance.income)}</div></div>
+            <div class="metric"><div class="label">Avg £ per job</div><div class="value">${money(performance.avgPerJob)}</div></div>
+            <div class="metric"><div class="label">Forecast jobs to £10,000</div><div class="value">${performance.forecastJobs === null ? '—' : performance.forecastJobs}</div></div>
+            <div class="metric"><div class="label">Streak progress</div><div class="value">${performance.dayOfStreak}/30</div></div>
+            <div class="metric"><div class="label">Total materials used</div><div class="value">${money(performance.materials)}</div></div>
           </div>
 
           <table style="margin-top:14px;">
             <tbody>
-              <tr><td>Number of closed jobs<br><span class="job-sub">Număr lucrări închise</span></td><td>${techPerformanceLink(token, 'closed', 'Closed jobs', performance.closedJobs.length)}</td></tr>
-              <tr><td>Number of cancelled jobs<br><span class="job-sub">Număr lucrări anulate</span></td><td>${techPerformanceLink(token, 'cancelled', 'Cancelled jobs', performance.cancelledJobs.length)}</td></tr>
-              <tr><td>Number of jobs on hold<br><span class="job-sub">Număr lucrări în așteptare</span></td><td>${techPerformanceLink(token, 'hold', 'Jobs on hold', performance.holdJobs.length)}</td></tr>
-              <tr><td>Number of jobs cancelled onsite<br><span class="job-sub">Lucrări anulate la locație</span></td><td>${techPerformanceLink(token, 'cancelled_onsite', 'Cancelled onsite', performance.onsiteCancels.length)}</td></tr>
-              <tr><td>Number of jobs disputed (including resolved)<br><span class="job-sub">Lucrări contestate (inclusiv rezolvate)</span></td><td>${techPerformanceLink(token, 'disputed', 'Disputed', performance.disputes.length)}</td></tr>
-              <tr><td>Number of disputed jobs that led to a refund<br><span class="job-sub">Lucrări contestate care au dus la rambursare</span></td><td>${techPerformanceLink(token, 'refund', 'Refunds', performance.refundedDisputes.length)}</td></tr>
-              <tr><td>Number of jobs with a chargeback<br><span class="job-sub">Lucrări cu chargeback</span></td><td>${techPerformanceLink(token, 'chargeback', 'Chargebacks', performance.chargebacks.length)}</td></tr>
-              <tr><td>Number of recalls from your jobs<br><span class="job-sub">Reveniri / recall din lucrările tale</span></td><td>${techPerformanceLink(token, 'recall', 'Recalls', performance.recalls.length)}</td></tr>
+              <tr><td>Number of closed jobs</td><td>${techPerformanceLink(token, 'closed', 'Closed jobs', performance.closedJobs.length)}</td></tr>
+              <tr><td>Number of cancelled jobs</td><td>${techPerformanceLink(token, 'cancelled', 'Cancelled jobs', performance.cancelledJobs.length)}</td></tr>
+              <tr><td>Number of jobs on hold</td><td>${techPerformanceLink(token, 'hold', 'Jobs on hold', performance.holdJobs.length)}</td></tr>
+              <tr><td>Number of jobs cancelled onsite</td><td>${techPerformanceLink(token, 'cancelled_onsite', 'Cancelled onsite', performance.onsiteCancels.length)}</td></tr>
+              <tr><td>Number of jobs disputed (including resolved)</td><td>${techPerformanceLink(token, 'disputed', 'Disputed', performance.disputes.length)}</td></tr>
+              <tr><td>Number of disputed jobs that led to a refund</td><td>${techPerformanceLink(token, 'refund', 'Refunds', performance.refundedDisputes.length)}</td></tr>
+              <tr><td>Number of jobs with a chargeback</td><td>${techPerformanceLink(token, 'chargeback', 'Chargebacks', performance.chargebacks.length)}</td></tr>
+              <tr><td>Number of recalls from your jobs</td><td>${techPerformanceLink(token, 'recall', 'Recalls', performance.recalls.length)}</td></tr>
             </tbody>
           </table>
 
           ` : `
             <div class="job-head">
               <div>
-                <h2 style="margin:0;">30-Day £10,000 Streak<br><span class="job-sub">Perioadă consecutivă de 30 de zile pentru £10.000</span></h2>
+                <h2 style="margin:0;">30-Day £10,000 Streak</h2>
                 <div class="job-sub" style="margin-top:8px;line-height:1.6;">
                   <strong>30-day start date not set.</strong> The office must enter the technician's actual streak start date before these figures can be calculated.
-                  <br><span class="job-sub"><strong>Data de început pentru cele 30 de zile nu este setată.</strong> Biroul trebuie să introducă data reală de început înainte ca aceste cifre să poată fi calculate.</span>
+                  
                 </div>
               </div>
-              <span class="pill job-assigned">Start date required / Data necesară</span>
+              <span class="pill job-assigned">Start date required</span>
             </div>
           `}
         </div>
 
         <div class="panel">
           <h2>Week-to-week closings</h2>
-          <div class="job-sub">Închideri săptămână de săptămână</div>
+          
           <p class="job-sub">Last 8 Monday–Sunday weeks. Weekly payroll does not reset the 30-day £10,000 period.</p>
           <table>
             <thead>
@@ -16908,7 +17153,7 @@ app.get('/tech-workspace/:token/work-record/week', async (req, res) => {
         ${technicianWorkspaceTabs(token, 'record', (await getOpenDisputesForTechnician(tech)).length)}
         <a class="button dark" href="/tech-workspace/${escapeHtml(token)}/work-record">Back to Work Record</a>
         <h1>${escapeHtml(formatDate(start))} – ${escapeHtml(formatDate(end))}</h1>
-        <div class="job-sub">Weekly closing detail / Detalii închideri săptămânale</div>
+        <div class="job-sub">Weekly closing detail</div>
         <div class="panel">
           <table>
             <thead><tr><th>Job</th><th>Postcode</th><th>Status</th><th>Income</th><th>Materials</th><th>Closed/Updated</th></tr></thead>
