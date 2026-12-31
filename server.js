@@ -3422,6 +3422,7 @@ async function initDb() {
     );
   `);
 
+  await pool.query(`ALTER TABLE job_customer_confirmation_codes ADD COLUMN IF NOT EXISTS draft_key TEXT;`);
   await pool.query(`CREATE INDEX IF NOT EXISTS job_customer_confirmations_job_idx ON job_customer_confirmations (job_id);`);
   await pool.query(`ALTER TABLE job_customer_confirmations ADD COLUMN IF NOT EXISTS verification_reason TEXT;`);
   await pool.query(`ALTER TABLE job_customer_confirmations ADD COLUMN IF NOT EXISTS id_type TEXT;`);
@@ -16902,8 +16903,8 @@ async function techTrainingPage(req,res) {
       ["Attend a job",["Open Today or Schedule and check the job address, customer and office notes.","Call the customer if needed. Follow the agreed ETA.","When you arrive, tap Mark on site. Do not mark on site before you arrive."]],
       ["Z jobs – returning customer requests",["A Z job is additional work for a returning customer who specifically requests you. A complaint, warranty visit or recall is not automatically a Z job.","Tell dispatch if a customer asks you to return for additional work. Give them the original job reference and details of the new work so they can record the request correctly.","Check the Z job badge on Today or Schedule. Request details needed and Awaiting approval are not approval. Only 50% approved confirms Christian or Daniel has authorised the commission.","An approved Z job earns 50% of the NET job value after materials are deducted, with materials reimbursed separately. Example: £300 NET less £40 materials = £260; 50% commission is £130, plus £40 materials = £170 total technician entitlement.","Continue to follow dispatch instructions and the usual pricing, payment, invoice and closing process. Do not promise or discuss your commission with the customer.","Record the correct NET value and actual materials cost when closing. If the technician changes or the approval looks incorrect, contact dispatch promptly. A commission estimate is not confirmation of payment."]],
       ["Create an invoice",["From the job, choose Create invoice. Check the customer and job reference.","Enter the agreed work and charges. Check the VAT and total before issuing.","Do not create a duplicate invoice. If an invoice already exists, use its number and contact dispatch if it needs correcting."]],
-      ["Customer confirmation",["Enter the correct final job value and check the work summary with the customer.","If the customer has a working mobile, use SMS verification. Ask the customer to check the code and amount, then sign on your device.","The customer must sign for themselves. Confirmation is not proof of payment."]],
-      ["Customer phone unavailable",["If the customer's phone is flat, unavailable or has no signal, choose the alternative verification option.","Record why SMS cannot be used and physically check the customer's photo ID as prompted. Do not photograph the ID unless the office explicitly requires it.","Hand your device to the customer to review the amount and sign. If you cannot complete the identity check, contact dispatch."]],
+      ["Customer confirmation",["Enter the correct final job value and check the work summary with the customer.","If the customer has a working mobile, use SMS verification. Hand your device to the customer to review the invoice or charge summary, enter the SMS code and sign.","The customer must sign for themselves. Confirmation is not proof of payment."]],
+      ["Customer phone unavailable",["If the customer's phone is flat, unavailable or has no signal, choose the alternative verification option, even after an SMS has been sent. Your closing details stay locked.","Record why SMS cannot be used and physically check the customer's photo ID as prompted. Do not photograph the ID unless the office explicitly requires it.","Hand your device to the customer to review the amount and sign. If you cannot complete the identity check, contact dispatch."]],
       ["Take payment",["Record only money actually received. If the customer uses two payment methods, enter both amounts.","Use the existing Stripe payment link if needed. Do not mark a payment received until it is confirmed.","Do not mark a job fully paid if a balance remains. Leave it for the office to follow up."]],
       ["Submit a closing",["Confirm the final job value, materials, actual payment and invoice details.","Complete the customer confirmation when required. Check notes and evidence before submitting.","Use the WhatsApp closing output if the dispatch team still requires it. Do not submit a closing twice."]],
       ["Job photos and documents",["Take the required photos of the completed work and relevant evidence.","Send documents and photos to the office in the agreed way so they can be filed.","Do not include unnecessary customer personal information."]],
@@ -17466,6 +17467,7 @@ app.get('/tech-workspace/:token/job/:id/invoice/new', async (req, res) => {
             <strong>Stage:</strong> ${escapeHtml(existingInvoice.invoice_stage || 'Draft only')}</p>
             <div class="actions">
               <a class="button green" href="/tech-workspace/${escapeHtml(token)}/job/${jobId}/invoice/${existingInvoice.id}/pdf" target="_blank">Open invoice PDF</a>
+              <a class="button green" href="/tech-workspace/${escapeHtml(token)}/job/${jobId}/close">Continue to closing &amp; customer signature</a>
               <a class="button dark" href="/tech-workspace/${escapeHtml(token)}#job-${jobId}">Back to job</a>
             </div>
           </div>
@@ -17873,7 +17875,8 @@ app.get('/tech-workspace/:token/job/:id/invoice/:invoiceId', async (req, res) =>
           </p>
           <div class="actions">
             <a class="button green" href="/tech-workspace/${escapeHtml(token)}/job/${jobId}/invoice/${invoiceId}/pdf" target="_blank">Open invoice PDF</a>
-            <a class="button dark" href="/tech-workspace/${escapeHtml(token)}#job-${jobId}">Back to job</a>
+            <a class="button green" href="/tech-workspace/${escapeHtml(token)}/job/${jobId}/close">Continue to closing &amp; customer signature</a>
+              <a class="button dark" href="/tech-workspace/${escapeHtml(token)}#job-${jobId}">Back to job</a>
           </div>
         </div>
       </div>
@@ -18259,6 +18262,8 @@ app.get('/tech-workspace/:token/job/:id/close', async (req, res) => {
     `, [req.params.id, tech.id, tech.name]);
     const job = result.rows[0];
     if (!job) return res.status(404).send(technicianPortalShell('Job not found', `<div class="wrap"><div class="empty">Job not found for this technician.</div></div>`));
+    if(techConfirmationAlreadyClosed(job))return res.status(409).send('This job has already been closed. Contact dispatch for corrections.');
+    const linkedInvoice=(await pool.query("SELECT id,invoice_number,subtotal,total FROM invoices WHERE linked_job_id=$1 AND NOT restricted_layout ORDER BY created_at DESC,id DESC LIMIT 1",[job.id])).rows[0];
     const openDisputeCount = (await getOpenDisputesForTechnician(tech)).length;
 
     const body = `
@@ -18276,7 +18281,7 @@ app.get('/tech-workspace/:token/job/:id/close', async (req, res) => {
           <form method="POST" action="/tech-workspace/${escapeHtml(token)}/job/${job.id}/close/customer-confirmation" onsubmit="return confirm('Continue to customer confirmation? The final amount will be locked for the customer to review.');">
             <p class="job-sub">Enter the NET value only. VAT is calculated automatically at 20%.</p>
             <div class="field-grid">
-              <div><label>NET job value</label><input id="techNetValue" name="net_value" value="${job.net_value !== null && job.net_value !== undefined ? Number(job.net_value).toFixed(2) : (job.final_value !== null && job.final_value !== undefined ? (Number(job.final_value) / 1.2).toFixed(2) : '')}" inputmode="decimal" placeholder="£ ex VAT" required></div>
+              <div><label>NET job value</label><input id="techNetValue" name="net_value" value="${linkedInvoice?Number(linkedInvoice.subtotal).toFixed(2):job.net_value !== null && job.net_value !== undefined ? Number(job.net_value).toFixed(2) : (job.final_value !== null && job.final_value !== undefined ? (Number(job.final_value) / 1.2).toFixed(2) : '')}" inputmode="decimal" placeholder="£ ex VAT" required></div>
               <div><label>UK VAT 20%</label><input id="techVatValue" value="" readonly></div>
               <div><label>Full value inc VAT</label><input id="techGrossValue" value="" readonly></div>
               <div><label>Customer paid?</label><select name="customer_paid"><option value="true" ${job.customer_paid ? 'selected' : ''}>Yes</option><option value="false" ${!job.customer_paid ? 'selected' : ''}>No</option></select></div>
@@ -18296,13 +18301,13 @@ app.get('/tech-workspace/:token/job/:id/close', async (req, res) => {
                   <label>Invoice No?</label>
                   <select id="techClosingInvoiceYes" name="closing_invoice_yes" onchange="toggleClosingInvoiceFields()" required>
                     <option value="">Select Yes / No</option>
-                    <option value="true" ${job.closing_invoice_yes === true ? 'selected' : ''}>Yes</option>
-                    <option value="false" ${job.closing_invoice_yes === false ? 'selected' : ''}>No</option>
+                    <option value="true" ${(linkedInvoice || job.closing_invoice_yes === true) ? 'selected' : ''}>Yes</option>
+                    <option value="false" ${(!linkedInvoice && job.closing_invoice_yes === false) ? 'selected' : ''}>No</option>
                   </select>
                 </div>
                 <div id="techClosingInvoiceNumberBox">
                   <label>Invoice number</label>
-                  <input name="closing_invoice_number" value="${escapeHtml(job.closing_invoice_number || '')}" placeholder="e.g. INV-12345">
+                  <input name="closing_invoice_number" value="${escapeHtml(linkedInvoice?.invoice_number || job.closing_invoice_number || '')}" placeholder="e.g. INV-12345">
                 </div>
                 <div id="techClosingInvoiceReasonBox">
                   <label>If no invoice, why?</label>
@@ -18413,103 +18418,40 @@ app.get('/tech-workspace/:token/job/:id/close', async (req, res) => {
   }
 });
 
-app.post('/tech-workspace/:token/job/:id/close/customer-confirmation', async (req, res) => {
-  try {
-    await ensureTechnicianWorkspaceSchema();
+function techConfirmationKey() { return crypto.randomBytes(24).toString("hex"); }
+function techConfirmationAlreadyClosed(job) { return !!(job.closed_at || job.customer_price_confirmed_at); }
+async function saveTechConfirmationChallenge(jobId,draftKey,codeHash,phone,expiresAt) {
+  return pool.query(`INSERT INTO job_customer_confirmation_codes(job_id,code_hash,sent_to,expires_at,sent_at,attempts,draft_key)
+    VALUES($1,$2,$3,$4,NOW(),0,$5) ON CONFLICT(job_id) DO UPDATE SET code_hash=EXCLUDED.code_hash,
+    sent_to=EXCLUDED.sent_to,expires_at=EXCLUDED.expires_at,sent_at=NOW(),attempts=0,draft_key=EXCLUDED.draft_key`,
+    [jobId,codeHash,phone,expiresAt,draftKey]);
+}
+function techInvoiceFingerprint(inv) {
+  return crypto.createHash("sha256").update(JSON.stringify([inv.id,inv.invoice_number,inv.company_key,inv.customer_name,inv.customer_address,inv.line_items,String(inv.subtotal),String(inv.vat_amount),String(inv.total),!!inv.restricted_layout])).digest("hex");
+}
+async function techConfirmationInvoice(db,jobId,invoiceNumber,lock=false) {
+  if(!invoiceNumber)return null;
+  return (await db.query("SELECT id,invoice_number,company_key,customer_name,customer_address,line_items,subtotal,vat_amount,total,restricted_layout FROM invoices WHERE linked_job_id=$1 AND invoice_number=$2 AND NOT restricted_layout ORDER BY id DESC LIMIT 1"+(lock?" FOR SHARE":""),[jobId,invoiceNumber])).rows[0]||null;
+}
+function techConfirmationPreview(job,draft,invoice) {
+  let items=[];
+  if(invoice){try{items=Array.isArray(invoice.line_items)?invoice.line_items:JSON.parse(invoice.line_items||"[]");}catch(_){}}
+  const lines=Array.isArray(items)?items.map(i=>`<tr><td>${escapeHtml(i.description||"Service")}</td><td>${escapeHtml(String(i.qty||1))}</td><td style="text-align:right">${money(Number(i.qty||1)*Number(i.unitPrice??i.unit_price??0))}</td></tr>`).join(""):"";
+  return `<div style="padding:16px;border:2px solid #111827;border-radius:16px;margin:18px 0;background:#fff;">
+    <div class="job-sub">${invoice?"Linked invoice preview":"Charge summary (not an invoice)"} · ${escapeHtml(job.job_number||jobNumber(job.id))}</div>
+    ${draft.closing_invoice_number?`<div class="job-sub">Invoice reference: ${escapeHtml(draft.closing_invoice_number)}</div>`:""}
+    ${invoice?`<h2 style="margin:8px 0">${escapeHtml(companies[invoice.company_key]?.name||"Locksmith services")}</h2><p>${escapeHtml(invoice.customer_name||"")}</p>`:""}
+    <div style="font-size:18px;font-weight:800;">${escapeHtml(job.job_type||"Locksmith services")}</div>
+    <div class="job-sub">${escapeHtml(techJobAddress(job)||"")}</div>
+    ${lines?`<table style="width:100%;margin:12px 0"><thead><tr><th>Work / item</th><th>Qty</th><th>Net</th></tr></thead><tbody>${lines}</tbody></table>`:""}
+    <hr style="border:0;border-top:1px solid #e5e7eb;margin:16px 0;">
+    <div class="job-sub">Total including VAT</div><div style="font-size:34px;font-weight:900;">${money(draft.final_value)}</div>
+    <div class="job-sub">NET ${money(draft.net_value)} · VAT ${money(draft.vat_amount)}</div>
+    <p class="job-sub">Signature confirms the final amount, not proof of payment.</p></div>`;
+}
+function techAgreementText(draft) { return `I confirm that the work and final amount of ${money(draft.final_value)} shown above have been explained to me and I am happy to proceed with payment.${draft.closing_invoice_number?" Invoice reference: "+draft.closing_invoice_number+".":""}`; }
 
-    const token = req.params.token;
-    const jobId = Number(req.params.id);
-    const tech = await getTechnicianByToken(token);
-    if (!tech) return res.status(404).send('Invalid technician link');
-    if (!isTechnicianWorkspaceLoggedIn(req, token)) {
-      return res.redirect(`/tech-workspace/${encodeURIComponent(token)}`);
-    }
-    if (!Number.isInteger(jobId)) return res.status(400).send('Invalid job ID.');
-
-    const job = (await pool.query(`
-      SELECT *
-      FROM jobs
-      WHERE id = $1
-        AND (
-          assigned_technician_id = $2
-          OR assigned_technician_id IN (
-            SELECT id FROM technicians WHERE LOWER(name) = LOWER($3)
-          )
-        )
-    `, [jobId, tech.id, tech.name])).rows[0];
-
-    if (!job) return res.status(403).send('This job is not assigned to your technician account.');
-
-    const body = req.body;
-    const netValue = parseMoneyInput(body.net_value || body.final_value);
-    if (netValue === null || netValue < 0) {
-      return res.status(400).send('Please enter a valid NET job value.');
-    }
-
-    const vatAmount = calculateVatFromNet(netValue);
-    const finalValue = calculateGrossFromNet(netValue);
-    const includesCard = closePaymentIncludesCard(body);
-    const isAmex = includesCard && body.card_is_amex === 'true';
-    const amexIdProvided = isAmex && body.amex_id_provided === 'true';
-
-    if (isAmex && !amexIdProvided) {
-      return res.status(400).send('AMEX payment selected. Please confirm that ID from the client has been provided.');
-    }
-
-    const selectedStatus = closingJobStatuses.some(item => item.value === body.status)
-      ? body.status
-      : 'fully_paid';
-
-    const verificationRoute = body.customer_verification_route === 'fallback' ? 'fallback' : 'sms';
-
-    const draft = {
-      jobId,
-      techId: tech.id,
-      techName: tech.name,
-      net_value: netValue,
-      vat_amount: vatAmount,
-      final_value: finalValue,
-      payment_method: buildSplitPaymentSummary(body),
-      payment_method_1: body.payment_method_1 || '',
-      payment_amount_1: parseMoneyInput(body.payment_amount_1),
-      payment_method_2: body.payment_method_2 || '',
-      payment_amount_2: parseMoneyInput(body.payment_amount_2),
-      invoice_photos_confirmed: closePaymentRequiresInvoicePhotos(body) ? body.invoice_photos_confirmed === 'true' : false,
-      card_is_amex: isAmex,
-      amex_id_provided: amexIdProvided,
-      customer_paid: body.customer_paid === 'true',
-      materials_used: body.materials_used || '',
-      materials_cost: parseMoneyInput(body.materials_cost),
-      outcome: body.outcome || '',
-      tech_notes: body.tech_notes || '',
-      close_notes: body.close_notes || '',
-      closing_invoice_yes: body.closing_invoice_yes === 'true',
-      closing_invoice_number: body.closing_invoice_yes === 'true' ? String(body.closing_invoice_number || '').trim() : '',
-      closing_invoice_reason: body.closing_invoice_yes === 'false' ? String(body.closing_invoice_reason || '').trim() : '',
-      closing_comment: body.closing_comment === 'OTHER'
-        ? `OTHER: ${String(body.closing_comment_other || '').trim()}`
-        : String(body.closing_comment || '').trim(),
-      status: selectedStatus,
-      verification_route: verificationRoute,
-      createdAt: Date.now()
-    };
-
-    if (body.closing_invoice_yes !== 'true' && body.closing_invoice_yes !== 'false') {
-      return res.status(400).send('Please select whether an invoice number was issued.');
-    }
-    if (body.closing_invoice_yes === 'true' && !draft.closing_invoice_number) {
-      return res.status(400).send('Please enter the invoice number.');
-    }
-    if (body.closing_invoice_yes === 'false' && !draft.closing_invoice_reason) {
-      return res.status(400).send('Please state why no invoice was issued.');
-    }
-    if (!draft.closing_comment || draft.closing_comment === 'OTHER:') {
-      return res.status(400).send('Please select or enter the closing comment.');
-    }
-
-    const draftToken = techCloseDraftToken(draft);
-
-    if (verificationRoute === 'fallback') {
+function techFallbackCheckPage(token, jobId, draftToken, finalValue) {
       const fallbackHtml = `
         <div class="topbar">
           <div class="brand"><span class="brand-badge">24H</span><span>Fallback verification</span></div>
@@ -18574,30 +18516,156 @@ app.post('/tech-workspace/:token/job/:id/close/customer-confirmation', async (re
           </div>
         </div>
       `;
-      return res.send(technicianPortalShell('Fallback verification', fallbackHtml));
+      return technicianPortalShell('Fallback verification', fallbackHtml);
+}
+
+function techSwitchFallbackForm(token, jobId, draftToken) {
+  return `<form method="POST" action="/tech-workspace/${escapeHtml(token)}/job/${jobId}/close/customer-confirmation/switch-fallback" style="margin-top:20px;border-top:1px solid #e5e7eb;padding-top:16px;">
+  <input type="hidden" name="close_draft_token" value="${escapeHtml(draftToken)}">
+  <button type="submit" class="button dark">Customer cannot access SMS — use alternative verification</button>
+  <p class="job-sub">For the technician: a visual photo ID check is required; the customer must still sign.</p></form>`;
+}
+
+app.post('/tech-workspace/:token/job/:id/close/customer-confirmation/switch-fallback', async (req, res) => {
+  try {
+    await ensureTechnicianWorkspaceSchema();
+    const token = req.params.token;
+    const jobId = Number(req.params.id);
+    const tech = await getTechnicianByToken(token);
+    if (!tech) return res.status(404).send('Invalid technician link');
+    if (!isTechnicianWorkspaceLoggedIn(req, token)) return res.redirect('/tech-workspace/' + encodeURIComponent(token));
+    const draft = readTechCloseDraftToken(req.body.close_draft_token);
+    if (!draft || Number(draft.jobId) !== jobId || Number(draft.techId) !== Number(tech.id) || draft.verification_route !== 'sms') return res.status(400).send('Confirmation expired or invalid. Return to the job to start again.');
+    const job = (await pool.query('SELECT id FROM jobs WHERE id=$1 AND (assigned_technician_id=$2 OR assigned_technician_id IN (SELECT id FROM technicians WHERE LOWER(name)=LOWER($3)))', [jobId,tech.id,tech.name])).rows[0];
+    if (!job) return res.status(403).send('This job is not assigned to your technician account.');
+    const key=techConfirmationKey();
+    const changed=await pool.query(`UPDATE job_customer_confirmation_codes SET code_hash='',sent_to='',draft_key=$1,attempts=0 WHERE job_id=$2 AND draft_key=$3 AND expires_at>NOW() RETURNING job_id`,[key,jobId,draft.draft_key]);
+    if(!changed.rowCount)return res.status(409).send('This confirmation was replaced or expired. Start again from the job.');
+    const next = techCloseDraftToken({...draft, draft_key:key, verification_route:'fallback'});
+    return res.send(techFallbackCheckPage(token,jobId,next,draft.final_value));
+  } catch (error) {
+    console.error('Switch confirmation route error:', error);
+    return res.status(500).send('Could not switch verification route. Please contact the office.');
+  }
+});
+
+app.post('/tech-workspace/:token/job/:id/close/customer-confirmation', async (req, res) => {
+  try {
+    await ensureTechnicianWorkspaceSchema();
+
+    const token = req.params.token;
+    const jobId = Number(req.params.id);
+    const tech = await getTechnicianByToken(token);
+    if (!tech) return res.status(404).send('Invalid technician link');
+    if (!isTechnicianWorkspaceLoggedIn(req, token)) {
+      return res.redirect(`/tech-workspace/${encodeURIComponent(token)}`);
+    }
+    if (!Number.isInteger(jobId)) return res.status(400).send('Invalid job ID.');
+
+    const job = (await pool.query(`
+      SELECT *
+      FROM jobs
+      WHERE id = $1
+        AND (
+          assigned_technician_id = $2
+          OR assigned_technician_id IN (
+            SELECT id FROM technicians WHERE LOWER(name) = LOWER($3)
+          )
+        )
+    `, [jobId, tech.id, tech.name])).rows[0];
+
+    if (!job) return res.status(403).send('This job is not assigned to your technician account.');
+
+    if(techConfirmationAlreadyClosed(job))return res.status(409).send('This job has already been closed. Contact dispatch for corrections.');
+    const body = req.body;
+    const netValue = parseMoneyInput(body.net_value || body.final_value);
+    if (netValue === null || netValue < 0) {
+      return res.status(400).send('Please enter a valid NET job value.');
+    }
+
+    const vatAmount = calculateVatFromNet(netValue);
+    const finalValue = calculateGrossFromNet(netValue);
+    const includesCard = closePaymentIncludesCard(body);
+    const isAmex = includesCard && body.card_is_amex === 'true';
+    const amexIdProvided = isAmex && body.amex_id_provided === 'true';
+
+    if (isAmex && !amexIdProvided) {
+      return res.status(400).send('AMEX payment selected. Please confirm that ID from the client has been provided.');
+    }
+
+    const selectedStatus = closingJobStatuses.some(item => item.value === body.status)
+      ? body.status
+      : 'fully_paid';
+
+    const verificationRoute = body.customer_verification_route === 'fallback' ? 'fallback' : 'sms';
+
+    const draft = {
+      jobId,
+      techId: tech.id,
+      techName: tech.name,
+      net_value: netValue,
+      vat_amount: vatAmount,
+      final_value: finalValue,
+      payment_method: buildSplitPaymentSummary(body),
+      payment_method_1: body.payment_method_1 || '',
+      payment_amount_1: parseMoneyInput(body.payment_amount_1),
+      payment_method_2: body.payment_method_2 || '',
+      payment_amount_2: parseMoneyInput(body.payment_amount_2),
+      invoice_photos_confirmed: closePaymentRequiresInvoicePhotos(body) ? body.invoice_photos_confirmed === 'true' : false,
+      card_is_amex: isAmex,
+      amex_id_provided: amexIdProvided,
+      customer_paid: body.customer_paid === 'true',
+      materials_used: body.materials_used || '',
+      materials_cost: parseMoneyInput(body.materials_cost),
+      outcome: body.outcome || '',
+      tech_notes: body.tech_notes || '',
+      close_notes: body.close_notes || '',
+      closing_invoice_yes: body.closing_invoice_yes === 'true',
+      closing_invoice_number: body.closing_invoice_yes === 'true' ? String(body.closing_invoice_number || '').trim() : '',
+      closing_invoice_reason: body.closing_invoice_yes === 'false' ? String(body.closing_invoice_reason || '').trim() : '',
+      closing_comment: body.closing_comment === 'OTHER'
+        ? `OTHER: ${String(body.closing_comment_other || '').trim()}`
+        : String(body.closing_comment || '').trim(),
+      status: selectedStatus,
+      verification_route: verificationRoute,
+      draft_key: techConfirmationKey(),
+      createdAt: Date.now()
+    };
+
+    if (body.closing_invoice_yes !== 'true' && body.closing_invoice_yes !== 'false') {
+      return res.status(400).send('Please select whether an invoice number was issued.');
+    }
+    if (body.closing_invoice_yes === 'true' && !draft.closing_invoice_number) {
+      return res.status(400).send('Please enter the invoice number.');
+    }
+    if (body.closing_invoice_yes === 'false' && !draft.closing_invoice_reason) {
+      return res.status(400).send('Please state why no invoice was issued.');
+    }
+    if (!draft.closing_comment || draft.closing_comment === 'OTHER:') {
+      return res.status(400).send('Please select or enter the closing comment.');
+    }
+
+    const invoice=await techConfirmationInvoice(pool,jobId,draft.closing_invoice_number);
+    if(!invoice && (await pool.query("SELECT id FROM invoices WHERE linked_job_id=$1 AND NOT restricted_layout LIMIT 1",[jobId])).rows.length)return res.status(400).send(technicianPortalShell("Check invoice reference",`<div class="wrap"><div class="card"><h1>Use the linked invoice</h1><p>An invoice exists for this job. Select Yes and enter its reference before confirming the charge.</p><a class="button dark" href="/tech-workspace/${escapeHtml(token)}/job/${jobId}/close">Back to closing</a></div></div>`));
+    if(invoice && (Math.round(Number(invoice.total)*100)!==Math.round(finalValue*100) || Math.round(Number(invoice.subtotal)*100)!==Math.round(netValue*100))) return res.status(400).send(technicianPortalShell("Amount does not match invoice",`<div class="wrap"><div class="card"><h1>Check the invoice total</h1><p>Linked invoice: ${money(invoice.total)}. Closing: ${money(finalValue)}. Contact dispatch if the invoice needs correcting.</p><a class="button dark" href="/tech-workspace/${escapeHtml(token)}/job/${jobId}/close">Back to closing</a></div></div>`));
+    draft.invoice_fingerprint=invoice?techInvoiceFingerprint(invoice):null;
+    const draftToken = techCloseDraftToken(draft);
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
+
+    if (verificationRoute === 'fallback') {
+      await saveTechConfirmationChallenge(jobId,draft.draft_key,'','',expiresAt);
+      return res.send(techFallbackCheckPage(token, jobId, draftToken, finalValue));
     }
 
     const customerPhone = cleanSmsNumber(job.customer_phone);
     if (!customerPhone) {
-      return res.status(400).send('A customer mobile number is required for SMS verification. Please go back and choose the fallback route, or ask the office to correct the customer mobile number.');
+      await saveTechConfirmationChallenge(jobId,draft.draft_key,'','',expiresAt);
+      return res.status(400).send(technicianPortalShell('SMS unavailable', `<div class="wrap"><div class="card"><h1>SMS unavailable</h1><p>Final amount: ${money(finalValue)}. The amount is locked. Use alternative verification, or contact the office to correct the number.</p>${techSwitchFallbackForm(token, jobId, draftToken)}</div></div>`));
     }
 
     const verificationCode = makeCustomerConfirmationCode();
     const codeHash = customerConfirmationCodeHash(jobId, verificationCode);
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
-
-    await pool.query(`
-      INSERT INTO job_customer_confirmation_codes
-        (job_id, code_hash, sent_to, expires_at, sent_at, attempts)
-      VALUES ($1, $2, $3, $4, NOW(), 0)
-      ON CONFLICT (job_id)
-      DO UPDATE SET
-        code_hash = EXCLUDED.code_hash,
-        sent_to = EXCLUDED.sent_to,
-        expires_at = EXCLUDED.expires_at,
-        sent_at = NOW(),
-        attempts = 0
-    `, [jobId, codeHash, customerPhone, expiresAt]);
+    await saveTechConfirmationChallenge(jobId,draft.draft_key,codeHash,customerPhone,expiresAt);
 
     const verifyMessage =
       `24H Locksmiths verification code: ${verificationCode}. ` +
@@ -18612,11 +18680,10 @@ app.post('/tech-workspace/:token/job/:id/close/customer-confirmation', async (re
       );
     } catch (smsError) {
       console.error('Customer confirmation SMS error:', smsError);
-      return res.status(500).send('The customer verification code could not be sent. Please go back and use the fallback route if the customer cannot receive SMS.');
+      return res.status(503).send(technicianPortalShell('SMS unavailable', `<div class="wrap"><div class="card"><h1>SMS unavailable</h1><p>Final amount: ${money(finalValue)}. The amount is locked. Use alternative verification, or contact the office to correct the number.</p>${techSwitchFallbackForm(token, jobId, draftToken)}</div></div>`));
     }
 
-    const agreementText =
-      `I confirm that the work and final amount of ${money(finalValue)} shown above have been explained to me and I am happy to proceed with payment.`;
+    const agreementText = techAgreementText(draft);
 
     const bodyHtml = `
       <div class="topbar">
@@ -18633,15 +18700,7 @@ app.post('/tech-workspace/:token/job/:id/close/customer-confirmation', async (re
           <h1>Confirm completed work and final amount</h1>
           <p class="job-sub">Please check the details below before signing.</p>
 
-          <div style="padding:16px;border:2px solid #111827;border-radius:16px;margin:18px 0;background:#fff;">
-            <div class="job-sub">Work</div>
-            <div style="font-size:18px;font-weight:800;">${escapeHtml(job.job_type || 'Locksmith services')}</div>
-            <div class="job-sub" style="margin-top:6px;">${escapeHtml(techJobAddress(job) || '')}</div>
-            <hr style="border:0;border-top:1px solid #e5e7eb;margin:16px 0;">
-            <div class="job-sub">Final amount</div>
-            <div style="font-size:34px;font-weight:900;">${money(finalValue)}</div>
-            <div class="job-sub">Includes VAT of ${money(vatAmount)} · NET ${money(netValue)}</div>
-          </div>
+          ${techConfirmationPreview(job,draft,invoice)}
 
           <form id="customerConfirmForm" method="POST" action="/tech-workspace/${escapeHtml(token)}/job/${jobId}/close">
             <input type="hidden" name="close_draft_token" value="${escapeHtml(draftToken)}">
@@ -18680,6 +18739,7 @@ app.post('/tech-workspace/:token/job/:id/close/customer-confirmation', async (re
               <button class="button red" type="submit" style="width:100%;justify-content:center;font-size:17px;">Confirm and complete job</button>
             </div>
           </form>
+          ${techSwitchFallbackForm(token, jobId, draftToken)}
         </div>
       </div>
 
@@ -18801,18 +18861,23 @@ app.post('/tech-workspace/:token/job/:id/close/customer-confirmation/fallback', 
 
     if (!job) return res.status(403).send('This job is not assigned to your technician account.');
 
+    if(techConfirmationAlreadyClosed(job))return res.status(409).send('This job has already been closed. Contact dispatch for corrections.');
+    const invoice=await techConfirmationInvoice(pool,jobId,draft.closing_invoice_number);
+    if((invoice?techInvoiceFingerprint(invoice):null)!==draft.invoice_fingerprint)return res.status(409).send('The linked invoice changed. Return to the job and restart confirmation.');
+    const nextKey=techConfirmationKey();
+    const changed=await pool.query(`UPDATE job_customer_confirmation_codes SET draft_key=$1 WHERE job_id=$2 AND draft_key=$3 AND code_hash='' AND expires_at>NOW() RETURNING job_id`,[nextKey,jobId,draft.draft_key]);
+    if(!changed.rowCount)return res.status(409).send('This confirmation was replaced or expired. Start again from the job.');
     const fallbackDraft = {
       ...draft,
       verification_reason: reason,
       id_type: idType,
       id_last4: idLast4,
       id_visually_checked: true,
-      createdAt: Date.now()
+      draft_key: nextKey
     };
     const fallbackToken = techCloseDraftToken(fallbackDraft);
 
-    const agreementText =
-      `I confirm that the work and final amount of ${money(draft.final_value)} shown above have been explained to me and I am happy to proceed with payment.`;
+    const agreementText = techAgreementText(draft);
 
     const bodyHtml = `
       <div class="topbar">
@@ -18829,15 +18894,7 @@ app.post('/tech-workspace/:token/job/:id/close/customer-confirmation/fallback', 
           <h1>Confirm completed work and final amount</h1>
           <p class="job-sub">SMS verification is unavailable. Your signature will be recorded together with the technician's visual ID check.</p>
 
-          <div style="padding:16px;border:2px solid #111827;border-radius:16px;margin:18px 0;background:#fff;">
-            <div class="job-sub">Work</div>
-            <div style="font-size:18px;font-weight:800;">${escapeHtml(job.job_type || 'Locksmith services')}</div>
-            <div class="job-sub" style="margin-top:6px;">${escapeHtml(techJobAddress(job) || '')}</div>
-            <hr style="border:0;border-top:1px solid #e5e7eb;margin:16px 0;">
-            <div class="job-sub">Final amount</div>
-            <div style="font-size:34px;font-weight:900;">${money(draft.final_value)}</div>
-            <div class="job-sub">Includes VAT of ${money(draft.vat_amount)} · NET ${money(draft.net_value)}</div>
-          </div>
+          ${techConfirmationPreview(job,draft,invoice)}
 
           <form id="customerFallbackForm" method="POST" action="/tech-workspace/${escapeHtml(token)}/job/${jobId}/close">
             <input type="hidden" name="close_draft_token" value="${escapeHtml(fallbackToken)}">
@@ -18980,13 +19037,15 @@ app.post('/tech-workspace/:token/job/:id/close', async (req, res) => {
     if (!signerName) return res.status(400).send('Customer name is required.');
 
     const signatureData = String(req.body.signature_data || '');
-    if (!signatureData.startsWith('data:image/png;base64,') || signatureData.length < 500) {
+    if (!/^data:image\/png;base64,[A-Za-z0-9+\/]+={0,2}$/.test(signatureData) || signatureData.length < 500) {
       return res.status(400).send('Customer signature is required.');
     }
     if (signatureData.length > 500000) {
       return res.status(400).send('Customer signature is too large. Please clear it and sign again.');
     }
 
+    const signatureBytes=Buffer.from(signatureData.slice("data:image/png;base64,".length),"base64");
+    if(signatureBytes.length<24 || signatureBytes.subarray(0,8).toString("hex")!=="89504e470d0a1a0a")return res.status(400).send("Customer signature image is invalid. Please sign again.");
     const verificationMethod = req.body.verification_method === 'fallback' ? 'fallback' : 'sms';
     let verificationPhone = '';
     let verificationReason = '';
@@ -18994,25 +19053,34 @@ app.post('/tech-workspace/:token/job/:id/close', async (req, res) => {
     let idLast4 = '';
     let idVisuallyChecked = false;
 
+    if(draft.verification_route!==verificationMethod || !draft.draft_key)return res.status(400).send('Confirmation route or draft is invalid. Start again from the job.');
+    await client.query('BEGIN');
+    const oldJob = (await client.query(`
+      SELECT *
+      FROM jobs
+      WHERE id = $1
+        AND (
+          assigned_technician_id = $2
+          OR assigned_technician_id IN (
+            SELECT id FROM technicians WHERE LOWER(name) = LOWER($3)
+          )
+        )
+      FOR UPDATE
+    `, [jobId, tech.id, tech.name])).rows[0];
+
+    if (!oldJob) return res.status(403).send('This job is not assigned to your technician account.');
+
+    if(techConfirmationAlreadyClosed(oldJob))return res.status(409).send('This job has already been closed. Contact dispatch for corrections.');
+    const invoice=await techConfirmationInvoice(client,jobId,draft.closing_invoice_number,true);
+    if(!invoice && (await client.query("SELECT id FROM invoices WHERE linked_job_id=$1 AND NOT restricted_layout LIMIT 1 FOR SHARE",[jobId])).rows.length)return res.status(409).send('An invoice was linked to this job. Return to the job and restart confirmation.');
+    if((invoice?techInvoiceFingerprint(invoice):null)!==draft.invoice_fingerprint)return res.status(409).send('The linked invoice changed. Return to the job and restart confirmation.');
+    const codeRow=(await client.query('SELECT * FROM job_customer_confirmation_codes WHERE job_id=$1 FOR UPDATE',[jobId])).rows[0];
+    if(!codeRow || codeRow.draft_key!==draft.draft_key || new Date(codeRow.expires_at).getTime()<=Date.now())return res.status(409).send('This confirmation expired or was replaced. Start again from the job.');
+    if(verificationMethod==='fallback' && codeRow.code_hash!=='')return res.status(409).send('Fallback verification is no longer active.');
     if (verificationMethod === 'sms') {
       const code = String(req.body.verification_code || '').trim();
       if (!/^\d{6}$/.test(code)) {
         return res.status(400).send('Please enter the 6-digit verification code sent to the customer.');
-      }
-
-      const codeRow = (await client.query(`
-        SELECT *
-        FROM job_customer_confirmation_codes
-        WHERE job_id = $1
-        FOR UPDATE
-      `, [jobId])).rows[0];
-
-      if (!codeRow) {
-        return res.status(400).send('No active customer verification code was found. Please start the close process again.');
-      }
-
-      if (new Date(codeRow.expires_at).getTime() < Date.now()) {
-        return res.status(400).send('The customer verification code has expired. Please return to the job and start the close process again.');
       }
 
       if (Number(codeRow.attempts || 0) >= 5) {
@@ -19026,6 +19094,7 @@ app.post('/tech-workspace/:token/job/:id/close', async (req, res) => {
           SET attempts = COALESCE(attempts, 0) + 1
           WHERE job_id = $1
         `, [jobId]);
+        await client.query('COMMIT');
         return res.status(400).send('The verification code is incorrect. Please check the SMS and try again.');
       }
 
@@ -19045,25 +19114,7 @@ app.post('/tech-workspace/:token/job/:id/close', async (req, res) => {
       }
     }
 
-    const oldJob = (await client.query(`
-      SELECT *
-      FROM jobs
-      WHERE id = $1
-        AND (
-          assigned_technician_id = $2
-          OR assigned_technician_id IN (
-            SELECT id FROM technicians WHERE LOWER(name) = LOWER($3)
-          )
-        )
-      FOR UPDATE
-    `, [jobId, tech.id, tech.name])).rows[0];
-
-    if (!oldJob) return res.status(403).send('This job is not assigned to your technician account.');
-
-    const agreementText =
-      `I confirm that the work and final amount of ${money(draft.final_value)} shown above have been explained to me and I am happy to proceed with payment.`;
-
-    await client.query('BEGIN');
+    const agreementText=techAgreementText(draft);
 
     const verificationLabel = verificationMethod === 'sms'
       ? 'SMS code + signature on technician device'
@@ -19243,6 +19294,7 @@ app.post('/tech-workspace/:token/job/:id/close', async (req, res) => {
     console.error('Technician customer-confirmed close error:', error);
     res.status(500).send('Could not complete the job after customer confirmation. Check Render logs.');
   } finally {
+    await client.query("ROLLBACK").catch(()=>{});
     client.release();
   }
 });
