@@ -2792,6 +2792,7 @@ function nav(req) {
         ${canViewReports ? `<a class="side-link${active("/reports")}" href="/reports"><span class="side-dot dot-green"></span><span>Reports</span></a>` : ""}
         <a class="side-link${active("/payment-chasing")}" href="/payment-chasing"><span class="side-dot dot-amber"></span><span>Payment chasing</span></a>
         <a class="side-link${active("/refunds")}" href="/refunds"><span class="side-dot dot-red"></span><span>Refund Management</span></a>
+        <a class="side-link${active("/z-jobs")}" href="/z-jobs"><span class="side-dot dot-blue"></span><span>Z Job approvals</span></a>
         ${isAdmin ? `<a class="side-link${active("/disputes")}" href="/disputes"><span class="side-dot dot-red"></span><span>Disputes</span></a>` : ""}
 
         ${isAdmin ? `
@@ -3781,6 +3782,7 @@ async function initDb() {
   await pool.query(`CREATE INDEX IF NOT EXISTS disputes_created_at_idx ON disputes (created_at);`);
 
   await seedDefaultPortalUsers();
+  await ensureZApprovalSchema();
   await seedDefaultInvoiceItems();
   await seedDefaultInvoiceTemplates();
   await seedDefaultCampaigns();
@@ -10734,6 +10736,8 @@ function jobIsCampaignAccount(job) {
 }
 
 function jobTechnicianOperationalLine(job) {
+  const z=zApprovalText(job);
+  if(z)return [z,jobIsCampaignAccount(job)?"Account job, do not discuss prices, please take before and after photos":""].filter(Boolean).join(" · ");
   if (jobIsFantastic(job)) return "Fantastic booking, £ paid upfront";
   if (jobIsCampaignAccount(job)) return "Account job, do not discuss prices, please take before and after photos";
   return "";
@@ -11282,6 +11286,137 @@ app.get("/dispatcher-activity", async (req, res) => {
   }
 });
 
+async function ensureZApprovalSchema() {
+  await pool.query(`ALTER TABLE jobs
+    ADD COLUMN IF NOT EXISTS z_approval_status TEXT,
+    ADD COLUMN IF NOT EXISTS z_original_reference TEXT,
+    ADD COLUMN IF NOT EXISTS z_request_note TEXT,
+    ADD COLUMN IF NOT EXISTS z_requested_by TEXT,
+    ADD COLUMN IF NOT EXISTS z_requested_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS z_decided_by TEXT,
+    ADD COLUMN IF NOT EXISTS z_decided_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS z_decision_note TEXT,
+    ADD COLUMN IF NOT EXISTS z_commission_rate NUMERIC(5,2),
+    ADD COLUMN IF NOT EXISTS z_revision INTEGER NOT NULL DEFAULT 0;`);
+  await pool.query(`CREATE OR REPLACE FUNCTION ydp_z_job_change_guard() RETURNS trigger LANGUAGE plpgsql AS $z$
+    BEGIN
+      IF COALESCE(NEW.is_imported,FALSE) THEN RETURN NEW; END IF;
+      IF TG_OP='INSERT' THEN
+        IF NOT COALESCE(NEW.is_imported,FALSE) AND UPPER(TRIM(COALESCE(NEW.source_campaign,'')))='Z-CLIENT' THEN
+          NEW.z_approval_status := 'pending';
+          NEW.z_revision := 1;
+        END IF;
+        RETURN NEW;
+      END IF;
+      IF (UPPER(TRIM(COALESCE(OLD.source_campaign,''))) IS DISTINCT FROM UPPER(TRIM(COALESCE(NEW.source_campaign,'')))
+          OR OLD.assigned_technician_id IS DISTINCT FROM NEW.assigned_technician_id)
+         AND (OLD.z_approval_status IS NOT NULL OR (NOT COALESCE(NEW.is_imported,FALSE) AND UPPER(TRIM(COALESCE(NEW.source_campaign,'')))='Z-CLIENT')) THEN
+        IF OLD.z_approval_status IS NOT NULL THEN
+          INSERT INTO job_audit_log(job_id,action_type,field_name,old_value,new_value,changed_by)
+          VALUES(OLD.id,'z_review_required','Z commission',COALESCE(OLD.z_approval_status,'') || ' / ' || COALESCE(OLD.z_commission_rate::TEXT,'') || ' / ' || COALESCE(OLD.z_decided_by,''),
+            'Review required: campaign or assigned technician changed','System');
+        END IF;
+        NEW.z_approval_status := CASE WHEN UPPER(TRIM(COALESCE(NEW.source_campaign,'')))='Z-CLIENT' THEN 'pending' ELSE 'review' END;
+        NEW.z_original_reference := NULL;
+        NEW.z_request_note := NULL;
+        NEW.z_requested_by := NULL;
+        NEW.z_requested_at := NULL;
+        NEW.z_decided_by := NULL;
+        NEW.z_decided_at := NULL;
+        NEW.z_decision_note := NULL;
+        NEW.z_commission_rate := NULL;
+        NEW.z_revision := OLD.z_revision + 1;
+      END IF;
+      RETURN NEW;
+    END; $z$;`);
+  await pool.query(`DO $z$ BEGIN
+    IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='ydp_z_job_change_guard' AND tgrelid='jobs'::regclass) THEN
+      CREATE TRIGGER ydp_z_job_change_guard BEFORE INSERT OR UPDATE OF source_campaign,assigned_technician_id ON jobs
+       FOR EACH ROW EXECUTE FUNCTION ydp_z_job_change_guard();
+    END IF;
+  END; $z$;`);
+  await pool.query("CREATE INDEX IF NOT EXISTS jobs_z_approval_status_idx ON jobs(z_approval_status) WHERE z_approval_status IS NOT NULL");
+}
+function isZJob(job) { return String(job?.source_campaign||"").trim().toUpperCase()==="Z-CLIENT"; }
+function zApprovalText(job) {
+  if (job?.z_approval_status==="review") return "Z job — review required";
+  if (!isZJob(job)) return "";
+  if(job.is_imported) return "Historical Z job — approval not tracked";
+  if (job.z_approval_status==="approved" && Number(job.z_commission_rate)===50) return "Z job — 50% approved";
+  if (job.z_approval_status==="declined") return "Z job — 50% declined";
+  if (job.z_approval_status==="pending") return job.z_requested_at?"Z job — awaiting approval":"Z job — request details needed";
+  return "Z job — approval not recorded";
+}
+function zApprovalBadge(job) {
+  const label=zApprovalText(job);
+  if(!label)return "";
+  return `<span style="display:inline-block;background:${job.z_approval_status==="approved"?"#166534":job.z_approval_status==="declined"?"#991b1b":job.is_imported?"#475569":"#92400e"};color:white;border-radius:6px;padding:4px 8px;font-size:12px;font-weight:800;">${escapeHtml(label)}</span>${job.z_approval_status==="approved"&&isZJob(job)&&job.z_decided_by?`<small style="display:block;margin-top:3px;">Approved by ${escapeHtml(job.z_decided_by)}</small>`:""}`;
+}
+function zCommissionEstimate(job) {
+  if(!isZJob(job)||job.is_imported||job.z_approval_status!=="approved"||Number(job.z_commission_rate)!==50||job.net_value==null||job.materials_cost==null||!job.closed_at||/cancel/i.test(job.status||""))return null;
+  const net=Math.round(Number(job.net_value)*100),materials=Math.round(Number(job.materials_cost)*100);
+  if(!Number.isSafeInteger(net)||!Number.isSafeInteger(materials)||net<0||materials<0||materials>net)return null;
+  const commission=Math.round((net-materials)*0.5);
+  return {commission:commission/100,materials:materials/100,total:(commission+materials)/100};
+}
+async function zPermissions(req) {
+  const name=currentAgentName(req);
+  if(!name)return {request:false,approve:false};
+  const u=(await pool.query("SELECT name,role FROM app_users WHERE name=$1 AND active=TRUE",[name])).rows[0];
+  return {request:!!u&&["dispatcher","manager","admin"].includes(u.role),approve:!!u&&["christian","daniel"].includes(String(u.name).trim().toLowerCase())};
+}
+function zApprovalPanel(job,permissions) {
+  if(!isZJob(job)&&job.z_approval_status!=="review")return "";
+  const id=Number(job.id),rev=Number(job.z_revision||0),approved=job.z_approval_status==="approved", cancelled=/cancel/i.test(job.status||"");
+  const request=isZJob(job)&&!job.is_imported&&!approved&&permissions.request&&job.assigned_technician_id&&!cancelled?`<form method="POST" action="/z-jobs/${id}/request" style="margin-top:12px"><input type="hidden" name="revision" value="${rev}"><label>Original job reference (portal or old order ID)</label><input name="original_reference" maxlength="120" required value="${escapeHtml(job.z_original_reference||"")}"><label>Additional work requested by customer</label><textarea name="reason" maxlength="1000" required>${escapeHtml(job.z_request_note||"")}</textarea><p>Confirm the customer specifically requested the assigned technician.</p><label><input type="checkbox" name="confirmed" value="yes" required> Customer requested this technician</label><button type="submit">Request 50% commission approval</button></form>`:"";
+  const decision=!job.is_imported&&permissions.approve&&((job.z_approval_status==="pending"&&job.z_requested_at&&job.assigned_technician_id&&isZJob(job))||job.z_approval_status==="review")?`<form method="POST" action="/z-jobs/${id}/decision" style="margin-top:12px"><input type="hidden" name="revision" value="${rev}"><label>Decision note (required to decline)</label><input name="note" maxlength="1000">${isZJob(job)&&job.z_approval_status==="pending"&&!cancelled?'<button name="decision" value="approve" type="submit">Approve 50%</button>':""}<button name="decision" value="decline" type="submit">Decline / resolve review</button></form>`:"";
+  const est=zCommissionEstimate(job);
+  return `<section class="panel" style="border-left:5px solid #9333ea;margin-bottom:16px"><h2>Z job commission</h2>${zApprovalBadge(job)}<p>50% of NET job value after materials; materials reimbursed separately. Approval by Christian or Daniel only.</p>${job.z_requested_at?`<p>Requested by ${escapeHtml(job.z_requested_by)} · ${escapeHtml(formatDateTime(job.z_requested_at))}<br>Original reference: ${escapeHtml(job.z_original_reference)}<br>${escapeHtml(job.z_request_note)}</p>`:""}${job.z_decided_at?`<p>Decision by ${escapeHtml(job.z_decided_by)} · ${escapeHtml(formatDateTime(job.z_decided_at))} · ${escapeHtml(job.z_decision_note||"")}</p>`:""}${job.is_imported?"<p>Imported historical job; no automatic approval.</p>":!job.assigned_technician_id?"<p>Assign the requested technician before requesting approval.</p>":""}${est?`<p>Recorded closing estimate: commission ${money(est.commission)} + materials ${money(est.materials)} = <strong>${money(est.total)}</strong> (not a payment record).</p>`:""}${request}${decision}</section>`;
+}
+app.get("/z-jobs", async (req,res)=>{
+  try {
+    const p=await zPermissions(req);
+    if(!p.request&&!p.approve)return res.status(403).send("Z job access required");
+    const stage=["pending","review","approved","declined","all"].includes(req.query.stage)?req.query.stage:"pending";
+    const counts=(await pool.query("SELECT z_approval_status AS stage,COUNT(*)::int AS count FROM jobs WHERE NOT COALESCE(is_imported,FALSE) AND z_approval_status IS NOT NULL GROUP BY 1")).rows;
+    const count=k=>Number(counts.find(x=>x.stage===k)?.count||0);
+    const labels={pending:"Awaiting request / approval",review:"Review required",approved:"Approved",declined:"Declined",all:"All"};
+    const rows=(await pool.query("SELECT j.*,t.name AS technician_name FROM jobs j LEFT JOIN technicians t ON t.id=j.assigned_technician_id WHERE NOT COALESCE(j.is_imported,FALSE) AND j.z_approval_status IS NOT NULL AND ($1='all' OR j.z_approval_status=$1) ORDER BY j.created_at DESC LIMIT 300",[stage])).rows;
+    const cards=Object.keys(labels).map(k=>`<a class="card" href="/z-jobs?stage=${k}"><h2>${k==="all"?counts.reduce((n,x)=>n+Number(x.count),0):count(k)}</h2><p>${labels[k]}</p></a>`).join("");
+    const list=rows.map(j=>`<article><h2><a href="/jobs/${Number(j.id)}/edit">${escapeHtml(j.job_number||jobNumber(j.id))}</a> · ${escapeHtml(j.technician_name||"Unassigned")}</h2><p>${escapeHtml(j.postcode||"")} · ${escapeHtml(jobStatusLabel(j.status))}</p>${zApprovalPanel(j,p)}</article>`).join("");
+    res.send(`<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Z job approvals</title><style>${sharedStyles()}</style></head><body>${nav(req)}<h1>Z job approvals</h1><p>Customer-requested return work · 50% commission requires Christian or Daniel's approval.</p><div class="cards">${cards}</div><h2>${labels[stage]}</h2>${list||'<p>No Z job requests in this stage.</p>'}<p class="muted">Showing up to 300 matching jobs. Imported historical jobs are not included. Approved share is calculated from recorded closing figures; this does not issue payment.</p></body></html>`);
+  }catch(e){console.error("Z job queue",e);res.status(500).send("Could not load Z jobs.");}
+});
+app.post("/z-jobs/:id/request",async(req,res)=>{
+  try{
+    const p=await zPermissions(req);if(!p.request)return res.status(403).send("Z job request access required");
+    const id=Number(req.params.id),rev=Number(req.body.revision),ref=String(req.body.original_reference||"").trim(),note=String(req.body.reason||"").trim(),by=currentAgentName(req);
+    if(!Number.isSafeInteger(id)||!Number.isSafeInteger(rev)||!ref||ref.length>120||!note||note.length>1000||req.body.confirmed!=="yes")return res.status(400).send("Original reference, reason and customer request confirmation required.");
+    const r=await pool.query(`WITH changed AS (UPDATE jobs SET z_approval_status='pending',z_original_reference=$3,z_request_note=$4,z_requested_by=$5,z_requested_at=NOW(),
+      z_decided_by=NULL,z_decided_at=NULL,z_decision_note=NULL,z_commission_rate=NULL,z_revision=z_revision+1
+      WHERE id=$1 AND z_revision=$2 AND UPPER(TRIM(COALESCE(source_campaign,'')))='Z-CLIENT' AND NOT COALESCE(is_imported,FALSE)
+        AND assigned_technician_id IS NOT NULL AND COALESCE(z_approval_status,'')<>'approved' AND COALESCE(status,'') NOT LIKE '%cancel%' RETURNING id)
+      INSERT INTO job_audit_log(job_id,action_type,field_name,new_value,changed_by) SELECT id,'z_request','Z commission','50% requested; original '||$3||'; '||$4,$5 FROM changed RETURNING job_id`,[id,rev,ref,note,by]);
+    if(!r.rowCount)return res.status(409).send("Request changed or not eligible. Reopen the job before trying again.");
+    res.redirect("/jobs/"+id+"/edit");
+  }catch(e){console.error("Z request",e);res.status(500).send("Could not save Z request.");}
+});
+app.post("/z-jobs/:id/decision",async(req,res)=>{
+  try{
+    const p=await zPermissions(req);if(!p.approve)return res.status(403).send("Only Christian and Daniel can decide Z commission.");
+    const id=Number(req.params.id),rev=Number(req.body.revision),decision=String(req.body.decision||""),note=String(req.body.note||"").trim(),by=currentAgentName(req);
+    if(!Number.isSafeInteger(id)||!Number.isSafeInteger(rev)||!["approve","decline"].includes(decision)||note.length>1000||(decision==="decline"&&!note))return res.status(400).send("Valid decision and a decline reason are required.");
+    const approved=decision==="approve";
+    const r=await pool.query(`WITH changed AS (UPDATE jobs SET z_approval_status=CASE WHEN $3::boolean THEN 'approved' ELSE 'declined' END,
+      z_decided_by=$4,z_decided_at=NOW(),z_decision_note=$5,z_commission_rate=CASE WHEN $3::boolean THEN 50 ELSE NULL END,z_revision=z_revision+1
+      WHERE id=$1 AND z_revision=$2 AND NOT COALESCE(is_imported,FALSE) AND ((z_approval_status='pending' AND z_requested_at IS NOT NULL AND assigned_technician_id IS NOT NULL AND (NOT $3::boolean OR COALESCE(status,'') NOT LIKE '%cancel%') AND UPPER(TRIM(COALESCE(source_campaign,'')))='Z-CLIENT') OR (z_approval_status='review' AND NOT $3::boolean))
+      RETURNING id)
+      INSERT INTO job_audit_log(job_id,action_type,field_name,new_value,changed_by) SELECT id,'z_decision','Z commission',CASE WHEN $3::boolean THEN 'Approved 50%' ELSE 'Declined' END||'; '||$5,$4 FROM changed RETURNING job_id`,[id,rev,approved,by,note]);
+    if(!r.rowCount)return res.status(409).send("Request changed, incomplete or already decided. Reopen the job.");
+    res.redirect("/jobs/"+id+"/edit");
+  }catch(e){console.error("Z decision",e);res.status(500).send("Could not save Z decision.");}
+});
+
 app.get("/jobs", async (req, res) => {
   try {
     const isAdmin = currentUserRole(req) === "admin";
@@ -11565,7 +11700,7 @@ app.get("/jobs", async (req, res) => {
           <td><span class="board-status ${jobStatusClass(job.status)}">${escapeHtml(jobStatusLabel(job.status))}</span></td>
           <td><strong>${escapeHtml(job.postcode || "—")}</strong><div class="small-muted">${escapeHtml(job.job_number || jobNumber(job.id))}</div></td>
           <td>${escapeHtml(job.job_type || "—")}</td>
-          <td>${escapeHtml(job.source_campaign || "—")}${job.client_reference ? `<div class="small-muted">Ref: ${escapeHtml(job.client_reference)}</div>` : ""}</td>
+          <td>${escapeHtml(job.source_campaign || "—")} ${zApprovalBadge(job)}${job.client_reference ? `<div class="small-muted">Ref: ${escapeHtml(job.client_reference)}</div>` : ""}</td>
           <td>${escapeHtml(job.technician_name || "Unassigned")}</td>
           <td>${escapeHtml(job.dispatcher_name || "Unknown")}</td>
           <td><strong>${escapeHtml(job.customer_name || "—")}</strong><div class="small-muted">${customerPhone}</div></td>
@@ -12889,6 +13024,7 @@ app.get("/jobs/:id/summary", async (req, res) => {
         ${nav(req)}
         <h1>Technician Summary</h1>
         <div class="subtitle">Copy and paste this into WhatsApp for the technician.</div>
+        ${zApprovalText(job)?`<div class="panel">${zApprovalBadge(job)} <a href="/jobs/${job.id}/edit">Open Z Job approval</a></div>`:""}
 
         <div class="summary-card">
           <textarea id="techSummary" class="summary-box" readonly>${escapeHtml(summary)}</textarea>
@@ -12946,6 +13082,7 @@ app.get("/jobs/:id/edit", async (req, res) => {
     `)).rows;
     const templates = (await pool.query(`SELECT id, template_name FROM invoice_templates WHERE active = TRUE ORDER BY sort_order ASC, template_name ASC`)).rows;
     const campaignOptions = await getCampaignOptions(job.source_campaign || "Unknown");
+    const zAccess = (isZJob(job)||job.z_approval_status==="review") ? await zPermissions(req) : {request:false,approve:false};
     const summary = jobTechnicianSummary(job);
     const customerTel = phoneHref(job.customer_phone);
     const payerTel = phoneHref(job.offsite_payment ? job.bill_payer_phone : job.customer_phone);
@@ -13083,6 +13220,7 @@ app.get("/jobs/:id/edit", async (req, res) => {
       <body>
         ${nav(req)}
         <div class="job-control-shell">
+          ${zApprovalPanel(job,zAccess)}
           <div class="job-control-header">
             <div class="job-control-title">
               <h1>${escapeHtml(job.job_number || jobNumber(job.id))}${job.postcode ? ` · ${escapeHtml(job.postcode)}` : ""} Control Panel</h1>
@@ -15619,6 +15757,7 @@ function techPaymentOptions(selected = '') {
 }
 
 function technicianJobSourceLabel(job) {
+  if(zApprovalText(job))return zApprovalText(job);
   if (!job) return "Organic";
   if (jobIsFantastic(job)) return "Fantastic";
   if (jobIsCampaignAccount(job)) return "Account job";
@@ -15626,6 +15765,7 @@ function technicianJobSourceLabel(job) {
 }
 
 function dispatcherJobSourceNotice(job) {
+  if(zApprovalText(job))return `<div style="padding:9px 0;">${zApprovalBadge(job)}</div>${jobIsCampaignAccount(job)?'<div class="dispatcher-source-notice account">Account job, do not discuss prices, please take before and after photos</div>':""}`;
   if (!job) return "";
   const isFantastic = jobIsFantastic(job);
   const isAccount = jobIsCampaignAccount(job);
@@ -15642,6 +15782,7 @@ function dispatcherJobSourceNotice(job) {
 }
 
 function technicianWhatsappOperationalNotice(job) {
+  if(zApprovalText(job))return jobTechnicianOperationalLine(job);
   if (!job) return "";
   const isFantastic = jobIsFantastic(job);
   const isAccount = jobIsCampaignAccount(job);
@@ -15936,7 +16077,7 @@ app.get('/tech-workspace/:token/start-shift', async (req, res) => {
       <div class="tech-shift-line">
         <div><strong>${escapeHtml(scheduledTimeValue(job.scheduled_at) || '—')}</strong></div>
         <div>
-          <strong>${escapeHtml(job.postcode || job.job_number || 'Job')}</strong>
+          <strong>${escapeHtml(job.postcode || job.job_number || 'Job')}</strong>${zApprovalBadge(job)}
           <span>${escapeHtml(job.job_type || 'Job')} · ${escapeHtml(job.customer_name || 'Customer')}</span>
         </div>
         <span class="pill ${jobStatusClass(job.status)}">${escapeHtml(jobStatusLabel(job.status))}</span>
@@ -16452,7 +16593,7 @@ app.get('/tech-workspace/:token/schedule', async (req, res) => {
            style="left:${left}%;width:${width}%;top:${top}px;"
            title="${escapeHtml(`${time} · ${job.postcode || ''} · ${job.customer_name || ''}`)}">
           <strong>${escapeHtml(time)}</strong>
-          <span>${escapeHtml(job.postcode || job.job_number || 'Job')}</span>
+          <span>${escapeHtml(job.postcode || job.job_number || 'Job')}${zApprovalText(job)?' · '+escapeHtml(zApprovalText(job)):''}</span>
           <small>${escapeHtml(job.job_type || 'Job')} · ${escapeHtml(job.customer_name || 'Customer')}</small>
         </a>
       `;
@@ -16494,7 +16635,7 @@ app.get('/tech-workspace/:token/schedule', async (req, res) => {
            style="left:${left}%;width:${width}%;top:${top}px;"
            title="${escapeHtml(`Assigned ${time} · ${job.postcode || ''}`)}">
           <strong>ASSIGNED ${escapeHtml(time)}</strong>
-          <span>${escapeHtml(job.postcode || job.job_number || 'Job')}</span>
+          <span>${escapeHtml(job.postcode || job.job_number || 'Job')}${zApprovalText(job)?' · '+escapeHtml(zApprovalText(job)):''}</span>
           <small>${escapeHtml(job.job_type || 'Job')} · ${escapeHtml(job.customer_name || 'Customer')}</small>
         </a>
       `;
@@ -16706,7 +16847,7 @@ app.get('/tech-workspace/:token/search', async (req, res) => {
           <div>
             <h2 class="job-title">${escapeHtml(job.postcode || job.job_number || 'Job')}</h2>
             <div class="job-sub">
-              ${escapeHtml(job.job_type || 'Job')}<br>
+              ${escapeHtml(job.job_type || 'Job')} ${zApprovalBadge(job)}<br>
               ${escapeHtml(job.customer_name || 'Customer')}<br>
               ${escapeHtml(techJobAddress(job) || '')}<br>
               ${escapeHtml(formatDateTime(job.closed_at || job.updated_at || job.created_at))}
@@ -16759,7 +16900,7 @@ async function techTrainingPage(req,res) {
     if(!isTechnicianWorkspaceLoggedIn(req,token))return res.send(technicianLoginPage(token,tech));
     const guides=[
       ["Attend a job",["Open Today or Schedule and check the job address, customer and office notes.","Call the customer if needed. Follow the agreed ETA.","When you arrive, tap Mark on site. Do not mark on site before you arrive."]],
-      ["Z jobs – returning customer requests",["A Z job is additional work for a returning customer who specifically requests you. A complaint, warranty visit or recall is not automatically a Z job.","Tell dispatch if a customer asks you to return for additional work. Give them the original job reference and details of the new work so they can record the request correctly.","Ask dispatch to confirm whether Christian or Daniel has authorised the 50% commission. Do not assume approval.","An approved Z job earns 50% of the NET job value after materials are deducted, with materials reimbursed separately. Example: £300 NET less £40 materials = £260; 50% commission is £130, plus £40 materials = £170 total technician entitlement.","Continue to follow dispatch instructions and the usual pricing, payment, invoice and closing process. Do not promise or discuss your commission with the customer.","Record the correct NET value and actual materials cost when closing. If the technician changes or the approval looks incorrect, contact dispatch promptly. A commission estimate is not confirmation of payment."]],
+      ["Z jobs – returning customer requests",["A Z job is additional work for a returning customer who specifically requests you. A complaint, warranty visit or recall is not automatically a Z job.","Tell dispatch if a customer asks you to return for additional work. Give them the original job reference and details of the new work so they can record the request correctly.","Check the Z job badge on Today or Schedule. Request details needed and Awaiting approval are not approval. Only 50% approved confirms Christian or Daniel has authorised the commission.","An approved Z job earns 50% of the NET job value after materials are deducted, with materials reimbursed separately. Example: £300 NET less £40 materials = £260; 50% commission is £130, plus £40 materials = £170 total technician entitlement.","Continue to follow dispatch instructions and the usual pricing, payment, invoice and closing process. Do not promise or discuss your commission with the customer.","Record the correct NET value and actual materials cost when closing. If the technician changes or the approval looks incorrect, contact dispatch promptly. A commission estimate is not confirmation of payment."]],
       ["Create an invoice",["From the job, choose Create invoice. Check the customer and job reference.","Enter the agreed work and charges. Check the VAT and total before issuing.","Do not create a duplicate invoice. If an invoice already exists, use its number and contact dispatch if it needs correcting."]],
       ["Customer confirmation",["Enter the correct final job value and check the work summary with the customer.","If the customer has a working mobile, use SMS verification. Ask the customer to check the code and amount, then sign on your device.","The customer must sign for themselves. Confirmation is not proof of payment."]],
       ["Customer phone unavailable",["If the customer's phone is flat, unavailable or has no signal, choose the alternative verification option.","Record why SMS cannot be used and physically check the customer's photo ID as prompted. Do not photograph the ID unless the office explicitly requires it.","Hand your device to the customer to review the amount and sign. If you cannot complete the identity check, contact dispatch."]],
@@ -16858,7 +16999,7 @@ app.get('/tech-workspace/:token', async (req, res) => {
           <div>
             <h2 class="job-title">${escapeHtml(job.postcode || job.job_number || 'Job')}</h2>
             <div class="job-sub">
-              ${escapeHtml(job.job_type || 'Job')} · <strong>${escapeHtml(technicianJobSourceLabel(job))}</strong><br>
+              ${escapeHtml(job.job_type || 'Job')} · ${zApprovalText(job)?zApprovalBadge(job):`<strong>${escapeHtml(technicianJobSourceLabel(job))}</strong>`}<br>
               ${escapeHtml(job.customer_name || 'Customer')} ${job.customer_phone ? `· <a href="tel:${escapeHtml(job.customer_phone)}">${escapeHtml(job.customer_phone)}</a>` : ''}<br>
               ${escapeHtml(techJobAddress(job) || 'Address not set')}<br>
               ${job.eta ? `ETA: ${escapeHtml(job.eta)}<br>` : ''}
@@ -17166,7 +17307,7 @@ app.get('/tech-workspace/:token/work-record/week', async (req, res) => {
 
     const bodyRows = rows.map(job => `
       <tr>
-        <td>${escapeHtml(job.job_number || jobNumber(job.id))}</td>
+        <td>${escapeHtml(job.job_number || jobNumber(job.id))}${zApprovalBadge(job)}${zCommissionEstimate(job)?`<small style="display:block">Approved share based on closing: ${money(zCommissionEstimate(job).total)} (incl. materials; not payment confirmation)</small>`:""}</td>
         <td>${escapeHtml(job.postcode || '—')}</td>
         <td>${escapeHtml(jobStatusLabel(job.status))}</td>
         <td class="money">${money(job.final_value || 0)}</td>
@@ -18129,6 +18270,7 @@ app.get('/tech-workspace/:token/job/:id/close', async (req, res) => {
         ${technicianWorkspaceTabs(token, 'jobs', openDisputeCount)}
         <div class="panel">
           <h1>Close job</h1>
+          ${zApprovalBadge(job)}
           <p class="job-sub"><strong>${escapeHtml(job.postcode || job.job_number || 'Job')}</strong> · ${escapeHtml(job.job_type || '')} · ${escapeHtml(job.customer_name || '')}</p>
           <p class="job-sub">${escapeHtml(techJobAddress(job) || '')}</p>
           <form method="POST" action="/tech-workspace/${escapeHtml(token)}/job/${job.id}/close/customer-confirmation" onsubmit="return confirm('Continue to customer confirmation? The final amount will be locked for the customer to review.');">
